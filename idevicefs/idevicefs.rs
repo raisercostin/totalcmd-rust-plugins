@@ -1,5 +1,11 @@
 //DESCRIPTION browse an iPad or iPhone over USB (media and shared app files); Total Commander file-system plugin
-//DEPS libloading:0.8 windows-sys:0.59:Win32_Foundation,Win32_Storage_FileSystem,Win32_System_LibraryLoader
+//DEPS libloading:0.8 windows-sys:0.59:Win32_Foundation,Win32_Storage_FileSystem,Win32_System_LibraryLoader,Win32_UI_WindowsAndMessaging
+//ICON <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+//ICON <rect x="5" y="1.5" width="22" height="29" rx="3.5" fill="#25313d"/>
+//ICON <rect x="7.5" y="4.5" width="17" height="21" rx="1" fill="#8fd0fa"/>
+//ICON <path d="M10 11.5h4.6l1.6 1.8H22v8.2H10z" fill="#f5c443"/>
+//ICON <path d="M10 14.5h12v7H10z" fill="#e8ad1f"/>
+//ICON <circle cx="16" cy="28" r="1.4" fill="#d9e3ec"/></svg>
 //OUTPUT ${NAME}.wfx64
 //PACKAGE ${NAME}.zip
 //FILE pluginst.inf [plugininstall]
@@ -196,13 +202,19 @@ mod lib {
         plist_free: fn(P) -> ();
     }
 
-    fn plugin_dir() -> Option<PathBuf> {
+    /// The plugin DLL's own module handle (for its resources: icon, dialogs).
+    pub fn plugin_module() -> Option<P> {
         let mut module = std::ptr::null_mut();
         let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
         // SAFETY: asks for the module that contains this function; the handle is not kept.
-        if unsafe { GetModuleHandleExW(flags, plugin_dir as *const u16, &mut module) } == 0 {
+        if unsafe { GetModuleHandleExW(flags, plugin_module as *const u16, &mut module) } == 0 {
             return None;
         }
+        Some(module)
+    }
+
+    fn plugin_dir() -> Option<PathBuf> {
+        let module = plugin_module()?;
         let mut buf = [0u16; 1024];
         let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
         PathBuf::from(String::from_utf16_lossy(&buf[..n])).parent().map(Path::to_path_buf)
@@ -867,9 +879,53 @@ mod config {
     /// What to tell the user when `key` is off.
     pub fn how_to_allow(action: &str, key: &str) -> String {
         format!(
-            "{action} on the device is turned off.\n\nTo allow it, add to {}:\n\n[{SECTION}]\n{key}=1\n\nThe change applies at once.",
+            "{action} on the device is turned off.\n\nTo allow it, open _Settings in the plugin root (\\\\\\iPad iPhone (USB)\\_Settings): \
+             Enter on a setting toggles it, Alt+Enter on _Settings opens the settings dialog.\n\n\
+             Or add to {}:\n\n[{SECTION}]\n{key}=1\n\nThe change applies at once.",
             ini_path()
         )
+    }
+
+    /// Ini text with `key=0|1` set in `[section]`, everything else unchanged (line endings included).
+    pub fn set_flag(text: &str, section: &str, key: &str, on: bool) -> String {
+        let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let value = format!("{key}={}", on as u8);
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let header = lines.iter().position(|l| l.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')).is_some_and(|n| n.trim().eq_ignore_ascii_case(section)));
+        match header {
+            None => {
+                if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                    lines.push(String::new());
+                }
+                lines.push(format!("[{section}]"));
+                lines.push(value);
+            }
+            Some(h) => {
+                let end = lines[h + 1..].iter().position(|l| l.trim().starts_with('[')).map_or(lines.len(), |i| h + 1 + i);
+                let existing = (h + 1..end).find(|&i| lines[i].split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key)));
+                match existing {
+                    Some(i) => lines[i] = value,
+                    None => {
+                        // after the section's last non-empty line
+                        let at = (h + 1..end).rev().find(|&i| !lines[i].trim().is_empty()).map_or(h + 1, |i| i + 1);
+                        lines.insert(at, value);
+                    }
+                }
+            }
+        }
+        let mut out = lines.join(eol);
+        out.push_str(eol);
+        out
+    }
+
+    /// Saves a flag into Total Commander's plugin ini. The file is read and written byte for byte (Latin-1), so
+    /// other plugins' settings in any ANSI code page stay as they are.
+    pub fn save(key: &str, on: bool) -> Result<(), String> {
+        let path = INI.lock().unwrap().clone().ok_or("Total Commander did not say where its plugin ini is")?;
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        let text: String = bytes.iter().map(|&b| b as char).collect();
+        let out: Vec<u8> = set_flag(&text, SECTION, key, on).chars().map(|c| c as u32 as u8).collect();
+        std::fs::write(&path, out).map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 
     #[cfg(test)]
@@ -884,6 +940,251 @@ mod config {
             assert!(!flag("", SECTION, COPY));
             assert!(flag("[IDEVICEFS]\nallowdelete=yes", SECTION, DELETE));
             assert!(how_to_allow("Deleting", DELETE).contains("[idevicefs]\nAllowDelete=1"));
+        }
+
+        #[test]
+        fn flags_are_written_in_place_keeping_the_rest() {
+            let ini = "[sftp]\r\nx=1\r\n\r\n[idevicefs]\r\nAllowDelete=0\r\n\r\n[other]\r\ny=2\r\n";
+            let out = set_flag(ini, SECTION, DELETE, true);
+            assert_eq!(out, "[sftp]\r\nx=1\r\n\r\n[idevicefs]\r\nAllowDelete=1\r\n\r\n[other]\r\ny=2\r\n");
+            let out = set_flag(&out, SECTION, COPY, true);
+            assert_eq!(out, "[sftp]\r\nx=1\r\n\r\n[idevicefs]\r\nAllowDelete=1\r\nAllowCopyToDevice=1\r\n\r\n[other]\r\ny=2\r\n");
+            assert!(flag(&out, SECTION, COPY) && flag(&out, SECTION, DELETE));
+            assert_eq!(set_flag("[a]\nk=v\n", SECTION, COPY, false), "[a]\nk=v\n\n[idevicefs]\nAllowCopyToDevice=0\n");
+            assert_eq!(set_flag("", SECTION, COPY, true), "[idevicefs]\nAllowCopyToDevice=1\n");
+        }
+    }
+}
+
+/// The settings, reachable like Secure FTP's: `_Settings` in the plugin root. Inside it each setting is an entry
+/// (Enter toggles it), plus "Settings dialog..."; Alt+Enter on `_Settings` opens the dialog too.
+mod settings {
+    use crate::config::{self, COPY, DELETE};
+    use crate::device::Entry;
+    use std::sync::Mutex;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DialogBoxIndirectParamW, EndDialog, SendDlgItemMessageW};
+
+    pub const FOLDER: &str = "_Settings";
+    pub const DIALOG: &str = "Settings dialog...";
+    const LABELS: [(&str, &str); 2] = [(COPY, "Allow copying to the device"), (DELETE, "Allow deleting on the device")];
+
+    pub fn entry_name(label: &str, on: bool) -> String {
+        format!("[{}] {label}", if on { "x" } else { " " })
+    }
+
+    pub fn entries() -> Vec<Entry> {
+        let file = |name: String| Entry { name, dir: false, size: 0, mtime_ns: 0 };
+        let mut out: Vec<Entry> = LABELS.iter().map(|(key, label)| file(entry_name(label, config::allowed(key)))).collect();
+        out.push(file(DIALOG.to_string()));
+        out
+    }
+
+    /// `\_Settings` itself, or something inside it.
+    pub fn is_settings(path: &str) -> bool {
+        path.trim_matches(['\\', '/']).split(['\\', '/']).next() == Some(FOLDER)
+    }
+
+    pub fn is_folder(path: &str) -> bool {
+        path.trim_matches(['\\', '/']) == FOLDER
+    }
+
+    /// Enter on an entry inside `_Settings`: toggles a setting, or opens the dialog. True when the list changed.
+    pub fn activate(path: &str, parent: isize) -> Result<bool, String> {
+        let name = path.rsplit(['\\', '/']).next().unwrap_or("");
+        if name == DIALOG {
+            return dialog(parent);
+        }
+        let Some((key, _)) = LABELS.iter().find(|(_, label)| name.ends_with(label)) else { return Ok(false) };
+        config::save(key, !config::allowed(key))?;
+        Ok(true)
+    }
+
+    /// The text F3 shows for an entry in `_Settings`.
+    pub fn describe() -> String {
+        let mut t = String::from("idevicefs settings\r\n\r\n");
+        for (key, label) in LABELS {
+            t.push_str(&format!("{}  ({key}={})\r\n", entry_name(label, config::allowed(key)), config::allowed(key) as u8));
+        }
+        t.push_str(&format!("\r\nSaved in [{}] of {}\r\n", config::SECTION, config::ini_path()));
+        t.push_str("Enter on a setting toggles it; Alt+Enter on _Settings opens the settings dialog.\r\n");
+        t
+    }
+
+    // ---- the dialog: an in-memory template (DLGTEMPLATE), no resource file ----
+
+    const IDOK: u16 = 1;
+    const IDCANCEL: u16 = 2;
+    const ID_COPY: u16 = 101;
+    const ID_DELETE: u16 = 102;
+    const BUTTON: u16 = 0x0080;
+    const STATIC: u16 = 0x0082;
+    const WS_CHILD: u32 = 0x4000_0000;
+    const WS_VISIBLE: u32 = 0x1000_0000;
+    const WS_TABSTOP: u32 = 0x0001_0000;
+    const WS_POPUP: u32 = 0x8000_0000;
+    const WS_CAPTION: u32 = 0x00C0_0000;
+    const WS_SYSMENU: u32 = 0x0008_0000;
+    const DS_SETFONT: u32 = 0x40;
+    const DS_MODALFRAME: u32 = 0x80;
+    const DS_CENTER: u32 = 0x0800;
+    const BS_DEFPUSHBUTTON: u32 = 0x1;
+    const BS_AUTOCHECKBOX: u32 = 0x3;
+    const WM_INITDIALOG: u32 = 0x0110;
+    const WM_COMMAND: u32 = 0x0111;
+    const WM_CLOSE: u32 = 0x0010;
+    const BM_GETCHECK: u32 = 0x00F0;
+    const BM_SETCHECK: u32 = 0x00F1;
+
+    /// The checkbox states while the dialog is open (one modal dialog at a time).
+    static STATE: Mutex<[bool; 2]> = Mutex::new([false, false]);
+
+    struct Item<'a> {
+        style: u32,
+        rect: (i16, i16, i16, i16),
+        id: u16,
+        class: u16,
+        text: &'a str,
+    }
+
+    fn push_text(t: &mut Vec<u16>, s: &str) {
+        t.extend(s.encode_utf16());
+        t.push(0);
+    }
+
+    fn align4(t: &mut Vec<u16>) {
+        if t.len() % 2 == 1 {
+            t.push(0);
+        }
+    }
+
+    /// DLGTEMPLATE + DLGITEMTEMPLATEs as u32 words (the template must start DWORD-aligned).
+    fn template(title: &str, size: (i16, i16), items: &[Item]) -> Vec<u32> {
+        let mut t: Vec<u16> = Vec::new();
+        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_SETFONT | DS_MODALFRAME | DS_CENTER;
+        t.extend([style as u16, (style >> 16) as u16, 0, 0]);
+        t.push(items.len() as u16);
+        t.extend([0, 0, size.0 as u16, size.1 as u16]);
+        t.push(0); // no menu
+        t.push(0); // default class
+        push_text(&mut t, title);
+        t.push(9); // font size
+        push_text(&mut t, "Segoe UI");
+        for it in items {
+            align4(&mut t);
+            let style = it.style | WS_CHILD | WS_VISIBLE;
+            t.extend([style as u16, (style >> 16) as u16, 0, 0]);
+            t.extend([it.rect.0 as u16, it.rect.1 as u16, it.rect.2 as u16, it.rect.3 as u16]);
+            t.push(it.id);
+            t.extend([0xFFFF, it.class]);
+            push_text(&mut t, it.text);
+            t.push(0); // no creation data
+        }
+        align4(&mut t);
+        t.chunks(2).map(|w| w[0] as u32 | (w[1] as u32) << 16).collect()
+    }
+
+    unsafe extern "system" fn proc_(dlg: *mut core::ffi::c_void, msg: u32, wparam: usize, _lparam: isize) -> isize {
+        match msg {
+            WM_INITDIALOG => {
+                let state = *STATE.lock().unwrap();
+                for (id, on) in [(ID_COPY, state[0]), (ID_DELETE, state[1])] {
+                    unsafe { SendDlgItemMessageW(dlg, id as i32, BM_SETCHECK, on as usize, 0) };
+                }
+                1
+            }
+            WM_COMMAND => {
+                let id = (wparam & 0xFFFF) as u16;
+                if id == IDOK {
+                    let checked = |id: u16| unsafe { SendDlgItemMessageW(dlg, id as i32, BM_GETCHECK, 0, 0) } == 1;
+                    *STATE.lock().unwrap() = [checked(ID_COPY), checked(ID_DELETE)];
+                    unsafe { EndDialog(dlg, 1) };
+                    1
+                } else if id == IDCANCEL {
+                    unsafe { EndDialog(dlg, 0) };
+                    1
+                } else {
+                    0
+                }
+            }
+            WM_CLOSE => {
+                unsafe { EndDialog(dlg, 0) };
+                1
+            }
+            _ => 0,
+        }
+    }
+
+    /// The settings dialog; saves on OK. True when something changed.
+    pub fn dialog(parent: isize) -> Result<bool, String> {
+        let before = [config::allowed(COPY), config::allowed(DELETE)];
+        *STATE.lock().unwrap() = before;
+        let saved_in = format!("Saved in [{}] of {}", config::SECTION, config::ini_path());
+        let items = [
+            Item { style: BS_AUTOCHECKBOX | WS_TABSTOP, rect: (10, 10, 250, 12), id: ID_COPY, class: BUTTON, text: "Allow copying to the device (F5 / F6 to the iPad, F7 new folder)" },
+            Item { style: BS_AUTOCHECKBOX | WS_TABSTOP, rect: (10, 26, 250, 12), id: ID_DELETE, class: BUTTON, text: "Allow deleting on the device (F8)" },
+            Item { style: 0, rect: (22, 40, 238, 18), id: 0xFFFF, class: STATIC, text: "Careful: deleting in Media\\DCIM removes the photos but not their entries in the Photos database (broken thumbnails)." },
+            Item { style: 0, rect: (10, 64, 250, 26), id: 0xFFFF, class: STATIC, text: &saved_in },
+            Item { style: BS_DEFPUSHBUTTON | WS_TABSTOP, rect: (154, 96, 50, 14), id: IDOK, class: BUTTON, text: "OK" },
+            Item { style: WS_TABSTOP, rect: (210, 96, 50, 14), id: IDCANCEL, class: BUTTON, text: "Cancel" },
+        ];
+        let words = template("idevicefs settings", (270, 118), &items);
+        let module = crate::lib::plugin_module().unwrap_or(std::ptr::null_mut());
+        // SAFETY: `words` is a complete, DWORD-aligned dialog template that lives until the modal dialog returns.
+        let result = unsafe { DialogBoxIndirectParamW(module, words.as_ptr().cast(), parent as _, Some(proc_), 0) };
+        if result != 1 {
+            return Ok(false);
+        }
+        let after = *STATE.lock().unwrap();
+        for (i, key) in [COPY, DELETE].iter().enumerate() {
+            if after[i] != before[i] {
+                config::save(key, after[i])?;
+            }
+        }
+        Ok(after != before)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn settings_paths_and_names() {
+            assert!(is_settings("\\_Settings") && is_folder("\\_Settings\\"));
+            assert!(is_settings("\\_Settings\\[x] Allow deleting on the device"));
+            assert!(!is_settings("\\iPad (07528eca)\\Media"));
+            assert_eq!(entry_name("Allow deleting on the device", true), "[x] Allow deleting on the device");
+        }
+
+        #[test]
+        fn dialog_template_is_dword_aligned_and_counts_items() {
+            let items = [Item { style: 0, rect: (1, 2, 3, 4), id: 1, class: BUTTON, text: "OK" }];
+            let words = template("T", (100, 50), &items);
+            let style = words[0];
+            assert_eq!(style & DS_SETFONT, DS_SETFONT);
+            assert_eq!(words[2] & 0xFFFF, 1, "one item");
+        }
+
+        /// Opens the real dialog (Windows rejects a malformed template) and closes it with Cancel.
+        #[test]
+        #[ignore]
+        fn dialog_opens_and_cancels() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+            let closer = std::thread::spawn(|| {
+                let title: Vec<u16> = "idevicefs settings".encode_utf16().chain(Some(0)).collect();
+                for _ in 0..100 {
+                    let w = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+                    if !w.is_null() {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        unsafe { PostMessageW(w, WM_COMMAND, IDCANCEL as usize, 0) };
+                        return true;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                false
+            });
+            let changed = dialog(0).expect("dialog");
+            assert!(closer.join().unwrap(), "the dialog window appeared");
+            assert!(!changed, "Cancel changes nothing");
         }
     }
 }
@@ -920,13 +1221,18 @@ mod wfx {
         }
         *last = Some(std::time::Instant::now());
         drop(last);
+        show_message(&crate::config::how_to_allow(action, key));
+    }
+
+    /// A message in Total Commander's own message box.
+    fn show_message(text: &str) {
         let (nr, _) = *PLUGIN.lock().unwrap();
         // Copy the callback out: no lock may be held while the dialog is open (TC may call the plugin meanwhile).
         let request = *REQUEST.lock().unwrap();
         if let Some(request) = request {
             let title = wide_z("idevicefs");
-            let text = wide_z(&crate::config::how_to_allow(action, key));
-            // Total Commander reads (and may write) ReturnedText even for RT_MsgOK: a null pointer crashes it.
+            let text = wide_z(text);
+            // Total Commander reads (and may write) ReturnedText: a null pointer crashes it.
             let mut returned = [0u16; 1024];
             request(nr, RT_MSGOK, title.as_ptr(), text.as_ptr(), returned.as_mut_ptr(), returned.len() as c_int);
         }
@@ -953,6 +1259,7 @@ mod wfx {
     const FS_EXEC_OK: c_int = 0;
     const FS_EXEC_ERROR: c_int = 1;
     const FS_EXEC_YOURSELF: c_int = -1;
+    const FS_EXEC_SYMLINK: c_int = -2;
 
     type FindDataW = WIN32_FIND_DATAW;
     type FindDataA = WIN32_FIND_DATAA;
@@ -1001,7 +1308,21 @@ mod wfx {
     }
 
     fn entries(path: &str) -> Vec<Entry> {
+        if crate::settings::is_settings(path) {
+            return crate::settings::entries();
+        }
         let result = location::parse(path).ok_or_else(|| "unknown path".to_string()).and_then(|loc| device::list(&loc));
+        let result = match (location::parse(path), result) {
+            (Some(location::Location::Root), Ok(mut devices)) => {
+                devices.insert(0, Entry::folder(crate::settings::FOLDER));
+                Ok(devices)
+            }
+            (Some(location::Location::Root), Err(e)) => {
+                // Keep the settings reachable even when no device works.
+                return vec![Entry::folder(crate::settings::FOLDER), Entry { name: location::clean(&format!("! {e} (idevicefs {})", crate::full_version())), dir: false, size: 0, mtime_ns: 0 }];
+            }
+            (_, r) => r,
+        };
         match result {
             Ok(list) => list,
             // Show the problem where the user looks: as the only entry.
@@ -1235,14 +1556,69 @@ mod wfx {
 
     /// Double-click on a file: Total Commander copies it to a temp folder and opens it.
     #[unsafe(no_mangle)]
-    pub extern "system" fn FsExecuteFileW(_main_win: isize, remote: *const u16, verb: *const u16) -> c_int {
+    pub extern "system" fn FsExecuteFileW(main_win: isize, remote: *mut u16, verb: *const u16) -> c_int {
         catch_unwind(|| {
-            if is_message(&wide_str(remote)) {
+            let path = wide_str(remote);
+            let verb = wide_str(verb);
+            if is_message(&path) {
                 return FS_EXEC_OK; // an error shown as an entry: nothing to open
             }
-            if wide_str(verb).eq_ignore_ascii_case("open") { FS_EXEC_YOURSELF } else { FS_EXEC_ERROR }
+            if crate::settings::is_settings(&path) {
+                let result = if crate::settings::is_folder(&path) {
+                    if !verb.eq_ignore_ascii_case("properties") {
+                        return FS_EXEC_ERROR;
+                    }
+                    crate::settings::dialog(main_win)
+                } else if verb.eq_ignore_ascii_case("open") || verb.eq_ignore_ascii_case("properties") {
+                    crate::settings::activate(&path, main_win)
+                } else {
+                    return FS_EXEC_ERROR;
+                };
+                return match result {
+                    // Re-enter the folder so Total Commander shows the new state.
+                    Ok(true) => {
+                        let target = wide_z(&format!("\\{}", crate::settings::FOLDER));
+                        // SAFETY: TC's RemoteName buffer holds MAX_PATH characters.
+                        unsafe { std::ptr::copy_nonoverlapping(target.as_ptr(), remote, target.len().min(260)) };
+                        FS_EXEC_SYMLINK
+                    }
+                    Ok(false) => FS_EXEC_OK,
+                    Err(e) => {
+                        show_message(&format!("Could not save the setting:\n\n{e}"));
+                        FS_EXEC_ERROR
+                    }
+                };
+            }
+            if verb.eq_ignore_ascii_case("open") { FS_EXEC_YOURSELF } else { FS_EXEC_ERROR }
         })
         .unwrap_or(FS_EXEC_ERROR)
+    }
+
+    const FS_ICON_USEDEFAULT: c_int = 0;
+    const FS_ICON_EXTRACTED_DESTROY: c_int = 2;
+    const FS_ICONFLAG_SMALL: c_int = 1;
+
+    /// Device folders show the plugin's own icon (the one rbang embeds from //ICON).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsExtractCustomIconW(remote: *mut u16, flags: c_int, icon: *mut isize) -> c_int {
+        catch_unwind(|| {
+            let path = wide_str(remote);
+            let is_device = matches!(location::parse(&path), Some(location::Location::Device { .. }));
+            if !is_device || icon.is_null() {
+                return FS_ICON_USEDEFAULT;
+            }
+            let size = if flags & FS_ICONFLAG_SMALL != 0 { 16 } else { 32 };
+            let Some(module) = crate::lib::plugin_module() else { return FS_ICON_USEDEFAULT };
+            use windows_sys::Win32::UI::WindowsAndMessaging::{IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW};
+            // SAFETY: resource 1 is the icon group rbang embeds; TC destroys the returned icon.
+            let h = unsafe { LoadImageW(module, 1 as *const u16, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) };
+            if h.is_null() {
+                return FS_ICON_USEDEFAULT;
+            }
+            unsafe { *icon = h as isize };
+            FS_ICON_EXTRACTED_DESTROY
+        })
+        .unwrap_or(FS_ICON_USEDEFAULT)
     }
 
     /// The entry that shows an error message (its name starts with "! ").
@@ -1257,6 +1633,16 @@ mod wfx {
         }
         if is_message(remote) {
             return FS_FILE_NOTSUPPORTED;
+        }
+        if crate::settings::is_settings(remote) {
+            let local = std::path::Path::new(local);
+            if local.exists() && flags & FS_COPYFLAGS_OVERWRITE == 0 {
+                return FS_FILE_EXISTS;
+            }
+            return match std::fs::write(local, crate::settings::describe()) {
+                Ok(()) => FS_FILE_OK,
+                Err(_) => FS_FILE_WRITEERROR,
+            };
         }
         let Some(loc) = location::parse(remote) else { return FS_FILE_NOTFOUND };
         let local = std::path::Path::new(local);

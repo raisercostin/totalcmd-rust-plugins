@@ -12,27 +12,38 @@ Total Commander file-system plugin to browse an iPad or iPhone over USB, without
   `Documents` folder: books in Bluefire Reader, videos in VLC, files in Documents, FileBrowser, ... The device opens
   only these apps' Documents; other apps' data is reachable only through a backup.
 - **Copy to Windows** (F5, or Enter on a file to open it): keeps the file's date, shows progress, can be aborted.
-- **Copy to the device, new folder, delete**: off until you allow them (see Permissions). Files show as read-only
+- **Copy to the device, new folder, delete**: off until you allow them (see Settings and permissions). Files show as read-only
   while delete is off.
 - Problems (libimobiledevice or Apple's driver missing, device unplugged) show as one entry whose name is the message.
 
-## Permissions
+## Settings and permissions
 
-Everything that changes the device is off at first. Allow it in Total Commander's plugin ini (`fsplugin.ini` in the
-Total Commander folder, the file Total Commander names to the plugin):
+Everything that changes the device is off at first. Like Secure FTP's connections, the settings sit in the plugin
+root as `_Settings`:
+
+- Enter on `_Settings` lists the settings; **Enter on one toggles it**:
+  `[ ] Allow copying to the device` (F5 / F6 to the iPad, F7 new folder) and `[ ] Allow deleting on the device` (F8).
+- **Alt+Enter on `_Settings`** (or Enter on `Settings dialog...`) opens a dialog with the same checkboxes.
+- F3 on an entry shows the current settings and where they are saved.
+
+They are saved in Total Commander's plugin ini (`fsplugin.ini`, the file Total Commander names to the plugin), which
+can also be edited by hand:
 
 ```ini
 [idevicefs]
-AllowCopyToDevice=1   ; F5 / F6 to the device, F7 new folder
-AllowDelete=1         ; F8 delete files and folders
+AllowCopyToDevice=1
+AllowDelete=1
 ```
 
-The plugin reads it on every operation, so a change applies at once. Trying a refused action shows a message with
-the line to add and the ini's path, once per operation.
+The plugin reads it on every operation, so a change applies at once. A refused action shows a message saying how to
+allow it, once per operation.
 
 Careful: deleting photos in `Media\DCIM` removes the files but not their entries in the Photos database, so the
 Photos app then shows broken thumbnails. Deleting in an app's `Documents` is safe. Copying to the device needs free
 space on it.
+
+The plugin's icon (a tablet with a folder) is drawn inline in the script (`//ICON`); Total Commander shows it for the
+plugin and for each device folder.
 
 ## Requirements
 
