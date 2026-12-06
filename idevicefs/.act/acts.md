@@ -1,6 +1,7 @@
 # Acts
 
 - [ ] `act01` idevicefs: Total Commander plugin to browse an iPad/iPhone over USB #status/open
+  - [x] `act12` Settings in the plugin root (toggle entries + dialog) and a plugin icon #status/closed
   - [x] `act11` Fix access violation when a refused upload or mkdir shows its message #status/closed
   - [x] `act10` Allow copy to the device and delete behind fsplugin.ini permissions #status/closed
   - [x] `act09` Keep at most 2 app containers open; say why the device refuses a service #status/closed
@@ -70,6 +71,11 @@
 - 2026-12-06T13:06:06+02 #actor/actor01 moved parent="act01"
 - 2026-12-06T13:06:06+02 #actor/actor01 closed reason="User screenshots: TC 11.56 access violation (stack in TC, base 0400000) on F7 and on F5 upload to the iPad. Cause: refuse() called RequestProcW with type 7 = RT_URL (input box) instead of RT_MsgOK = 8, and ReturnedText = null, maxlen 0; TC wrote into it. Fix: RT_MSGOK = 8 (constants listed from fsplugin.h), 1024-char reply buffer, locks released before the modal dialog. 11 unit tests pass; rebuilt wfx64 + zip. To verify in TC after reinstall: F5/F7 on the iPad show the idevicefs message."
 
+### act12
+- 2026-12-06T13:13:50+02 #actor/actor01 created title="Settings in the plugin root (toggle entries + dialog) and a plugin icon"
+- 2026-12-06T13:13:50+02 #actor/actor01 moved parent="act01"
+- 2026-12-06T13:13:50+02 #actor/actor01 closed reason="User liked Secure FTP's config ('try actually both', 'also create an icon'). Root lists _Settings first (also when no device works); inside: '[ ] Allow copying to the device', '[ ] Allow deleting on the device' (Enter toggles, FS_EXEC_SYMLINK back to \\_Settings refreshes the list) and 'Settings dialog...'; Alt+Enter on _Settings opens the dialog: in-memory DLGTEMPLATE (no .rc), 2 checkboxes, DCIM warning, ini path, OK/Cancel, DialogBoxIndirectParamW with TC's main window as parent. F3 on an entry shows the values. config::set_flag edits [idevicefs] in place (line endings kept), save() reads/writes fsplugin.ini as Latin-1 bytes. //ICON inline SVG (tablet + folder) embedded by rbang (now also for cdylib, rbang change uncommitted), FsExtractCustomIconW returns it for device folders. Tests: settings_paths_and_names, dialog_template_is_dword_aligned_and_counts_items, flags_are_written_in_place_keeping_the_rest (14 unit pass); live dialog_opens_and_cancels: window found by title and cancelled. Not yet tried inside TC."
+
 ## Graph
 
 | Relation | From | To |
@@ -84,6 +90,7 @@
 | `contains` | `act01` | `act09` |
 | `contains` | `act01` | `act10` |
 | `contains` | `act01` | `act11` |
+| `contains` | `act01` | `act12` |
 
 ```mermaid
 flowchart LR
@@ -98,6 +105,7 @@ flowchart LR
   act09["act09 Keep at most 2 app containers open; say why the device refuses a service"]
   act10["act10 Allow copy to the device and delete behind fsplugin.ini permissions"]
   act11["act11 Fix access violation when a refused upload or mkdir shows its message"]
+  act12["act12 Settings in the plugin root (toggle entries + dialog) and a plugin icon"]
   act01 -->|contains| act02
   act01 -->|contains| act03
   act01 -->|contains| act04
@@ -108,4 +116,5 @@ flowchart LR
   act01 -->|contains| act09
   act01 -->|contains| act10
   act01 -->|contains| act11
+  act01 -->|contains| act12
 ```
