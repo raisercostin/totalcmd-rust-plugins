@@ -173,6 +173,9 @@ mod lib {
         afc_file_open: fn(P, *const c_char, c_int, *mut u64) -> c_int;
         afc_file_read: fn(P, u64, *mut c_char, u32, *mut u32) -> c_int;
         afc_file_close: fn(P, u64) -> c_int;
+        afc_file_write: fn(P, u64, *const c_char, u32, *mut u32) -> c_int;
+        afc_make_directory: fn(P, *const c_char) -> c_int;
+        afc_remove_path: fn(P, *const c_char) -> c_int;
         house_arrest_send_command: fn(P, *const c_char, *const c_char) -> c_int;
         house_arrest_get_result: fn(P, *mut P) -> c_int;
         house_arrest_client_free: fn(P) -> c_int;
@@ -734,6 +737,65 @@ mod device {
         WriteFailed,
     }
 
+    fn area(loc: &Location) -> Result<(&str, Option<&str>, &str), String> {
+        match loc {
+            Location::Media { short, path } if path != "/" => Ok((short, None, path)),
+            Location::App { short, bundle, path } if path != "/" => Ok((short, Some(bundle.as_str()), path)),
+            _ => Err("only files and folders inside Media or an app can be changed".into()),
+        }
+    }
+
+    /// Copies `size` bytes from `input` into a new device file; `progress(done, total)` returns false to abort,
+    /// which removes the partial file.
+    pub fn write(loc: &Location, input: &mut dyn std::io::Read, size: u64, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<ReadEnd, String> {
+        let (short, bundle, path) = area(loc)?;
+        let api = api()?;
+        let conn = afc(short, bundle)?;
+        let conn = conn.lock().unwrap();
+        let afc = conn.afc.0;
+        let mut handle = 0u64;
+        // AFC_FOPEN_WRONLY = 3: create or truncate
+        check(unsafe { (api.afc_file_open)(afc, cstr(path)?.as_ptr(), 3, &mut handle) }, path)?;
+        let mut buf = vec![0u8; 1 << 20];
+        let mut done = 0u64;
+        let result = loop {
+            let n = match input.read(&mut buf) {
+                Ok(0) => break Ok(ReadEnd::Done),
+                Ok(n) => n,
+                Err(e) => break Err(format!("reading the local file failed: {e}")),
+            };
+            let mut written = 0u32;
+            if unsafe { (api.afc_file_write)(afc, handle, buf.as_ptr().cast(), n as u32, &mut written) } != 0 || written as usize != n {
+                break Ok(ReadEnd::WriteFailed);
+            }
+            done += n as u64;
+            if !progress(done, size) {
+                break Ok(ReadEnd::Aborted);
+            }
+        };
+        unsafe { (api.afc_file_close)(afc, handle) };
+        if !matches!(result, Ok(ReadEnd::Done)) {
+            unsafe { (api.afc_remove_path)(afc, cstr(path)?.as_ptr()) };
+        }
+        result
+    }
+
+    pub fn exists(loc: &Location) -> bool {
+        let Ok((short, bundle, path)) = area(loc) else { return false };
+        on_afc(short, bundle, |api, afc, _| info(api, afc, path)).is_ok()
+    }
+
+    pub fn mkdir(loc: &Location) -> Result<(), String> {
+        let (short, bundle, path) = area(loc)?;
+        on_afc(short, bundle, |api, afc, _| check(unsafe { (api.afc_make_directory)(afc, cstr(path)?.as_ptr()) }, path))
+    }
+
+    /// Removes a file or an empty folder (Total Commander removes a folder's content first).
+    pub fn remove(loc: &Location) -> Result<(), String> {
+        let (short, bundle, path) = area(loc)?;
+        on_afc(short, bundle, |api, afc, _| check(unsafe { (api.afc_remove_path)(afc, cstr(path)?.as_ptr()) }, path))
+    }
+
     /// The modification time of a device file, for the copy.
     pub fn mtime(loc: &Location) -> Option<u64> {
         let (short, bundle, path) = match loc {
@@ -761,6 +823,71 @@ mod device {
     }
 }
 
+/// What the user allows, from `[idevicefs]` in Total Commander's plugin ini (fsplugin.ini, the path Total
+/// Commander passes to FsSetDefaultParams). Read on every operation: no restart needed after a change.
+mod config {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    pub const SECTION: &str = "idevicefs";
+    pub const COPY: &str = "AllowCopyToDevice";
+    pub const DELETE: &str = "AllowDelete";
+
+    pub static INI: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+    /// `key=1` (or true/yes) in `[section]` of ini text; anything else, or missing, is false.
+    pub fn flag(text: &str, section: &str, key: &str) -> bool {
+        let mut inside = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                inside = name.trim().eq_ignore_ascii_case(section);
+            } else if inside {
+                if let Some((k, v)) = line.split_once('=') {
+                    if k.trim().eq_ignore_ascii_case(key) {
+                        let v = v.split(';').next().unwrap_or("").trim();
+                        return matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn ini_path() -> String {
+        INI.lock().unwrap().as_ref().map_or("fsplugin.ini in the Total Commander folder".to_string(), |p| p.display().to_string())
+    }
+
+    pub fn allowed(key: &str) -> bool {
+        let path = INI.lock().unwrap().clone();
+        let text = path.and_then(|p| std::fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        flag(&text, SECTION, key)
+    }
+
+    /// What to tell the user when `key` is off.
+    pub fn how_to_allow(action: &str, key: &str) -> String {
+        format!(
+            "{action} on the device is turned off.\n\nTo allow it, add to {}:\n\n[{SECTION}]\n{key}=1\n\nThe change applies at once.",
+            ini_path()
+        )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn flags_are_read_from_their_section_only() {
+            let ini = "[other]\nAllowDelete=1\n[idevicefs]\nAllowCopyToDevice = 1 ; comment\nAllowDelete=0\n";
+            assert!(flag(ini, SECTION, COPY));
+            assert!(!flag(ini, SECTION, DELETE));
+            assert!(!flag("", SECTION, COPY));
+            assert!(flag("[IDEVICEFS]\nallowdelete=yes", SECTION, DELETE));
+            assert!(how_to_allow("Deleting", DELETE).contains("[idevicefs]\nAllowDelete=1"));
+        }
+    }
+}
+
 /// The C ABI Total Commander calls (fsplugin.h). Every entry point catches panics: unwinding into Total
 /// Commander would abort it. Errors while listing show as one entry whose name is the message.
 mod wfx {
@@ -771,11 +898,37 @@ mod wfx {
     use std::sync::Mutex;
 
     type ProgressProcW = extern "system" fn(c_int, *const u16, *const u16, c_int) -> c_int;
+    type RequestProcW = extern "system" fn(c_int, c_int, *const u16, *const u16, *mut u16, c_int) -> c_int;
 
     static PLUGIN: Mutex<(c_int, Option<ProgressProcW>)> = Mutex::new((0, None));
+    static REQUEST: Mutex<Option<RequestProcW>> = Mutex::new(None);
+    /// When the last "not allowed" message was shown: one per operation, not one per file.
+    static LAST_REFUSAL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    const RT_MSGOK: c_int = 7;
+
+    fn wide_z(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    /// Shows how to allow a refused action, in Total Commander's own message box (at most every 5 seconds).
+    fn refuse(action: &str, key: &str) {
+        let mut last = LAST_REFUSAL.lock().unwrap();
+        if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+        let (nr, _) = *PLUGIN.lock().unwrap();
+        if let Some(request) = *REQUEST.lock().unwrap() {
+            let title = wide_z("idevicefs");
+            let text = wide_z(&crate::config::how_to_allow(action, key));
+            request(nr, RT_MSGOK, title.as_ptr(), text.as_ptr(), std::ptr::null_mut(), 0);
+        }
+    }
 
     use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, FILETIME, SetLastError};
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, WIN32_FIND_DATAA, WIN32_FIND_DATAW};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, WIN32_FIND_DATAA, WIN32_FIND_DATAW,
+    };
 
     /// Total Commander's HANDLE results, as an integer.
     const INVALID_HANDLE_VALUE: isize = -1;
@@ -806,8 +959,12 @@ mod wfx {
         FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }
     }
 
-    pub fn fill(data: &mut FindDataW, e: &Entry) {
-        data.dwFileAttributes = if e.dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_READONLY };
+    pub fn fill(data: &mut FindDataW, e: &Entry, deletable: bool) {
+        data.dwFileAttributes = match (e.dir, deletable) {
+            (true, _) => FILE_ATTRIBUTE_DIRECTORY,
+            (false, false) => FILE_ATTRIBUTE_READONLY,
+            (false, true) => FILE_ATTRIBUTE_NORMAL,
+        };
         data.ftLastWriteTime = filetime(e.mtime_ns);
         data.ftCreationTime = data.ftLastWriteTime;
         data.ftLastAccessTime = data.ftLastWriteTime;
@@ -824,6 +981,7 @@ mod wfx {
     struct Find {
         entries: Vec<Entry>,
         next: usize,
+        deletable: bool,
     }
 
     fn wide_str(p: *const u16) -> String {
@@ -850,8 +1008,9 @@ mod wfx {
             unsafe { SetLastError(ERROR_NO_MORE_FILES) };
             return INVALID_HANDLE_VALUE;
         };
-        fill(data, first);
-        Box::into_raw(Box::new(Find { entries, next: 1 })) as isize
+        let deletable = crate::config::allowed(crate::config::DELETE);
+        fill(data, first, deletable);
+        Box::into_raw(Box::new(Find { entries, next: 1, deletable })) as isize
     }
 
     fn find_next(handle: isize, data: &mut FindDataW) -> bool {
@@ -861,15 +1020,112 @@ mod wfx {
         // SAFETY: handle came from find_first and is not closed yet.
         let find = unsafe { &mut *(handle as *mut Find) };
         let Some(e) = find.entries.get(find.next) else { return false };
-        fill(data, e);
+        fill(data, e, find.deletable);
         find.next += 1;
         true
     }
 
     #[unsafe(no_mangle)]
-    pub extern "system" fn FsInitW(plugin_nr: c_int, progress: Option<ProgressProcW>, _log: *const c_void, _request: *const c_void) -> c_int {
+    pub extern "system" fn FsInitW(plugin_nr: c_int, progress: Option<ProgressProcW>, _log: *const c_void, request: Option<RequestProcW>) -> c_int {
         *PLUGIN.lock().unwrap() = (plugin_nr, progress);
+        *REQUEST.lock().unwrap() = request;
         0
+    }
+
+    #[repr(C)]
+    pub struct DefaultParams {
+        size: c_int,
+        version_low: u32,
+        version_high: u32,
+        ini: [c_char; 260],
+    }
+
+    /// Total Commander tells the plugin where its ini is (fsplugin.ini): `[idevicefs]` holds the permissions.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsSetDefaultParams(params: *const DefaultParams) {
+        let _ = catch_unwind(|| {
+            if params.is_null() {
+                return;
+            }
+            // SAFETY: TC passes a filled FsDefaultParamStruct with a NUL-terminated ANSI path.
+            let ini = unsafe { CStr::from_ptr((*params).ini.as_ptr()) }.to_string_lossy().into_owned();
+            if !ini.is_empty() {
+                *crate::config::INI.lock().unwrap() = Some(std::path::PathBuf::from(ini));
+            }
+        });
+    }
+
+    /// Copy to the device: needs AllowCopyToDevice=1.
+    pub fn put_file(local: &str, remote: &str, flags: c_int, progress: &mut dyn FnMut(u64, u64) -> bool) -> c_int {
+        if !crate::config::allowed(crate::config::COPY) {
+            refuse("Copying files", crate::config::COPY);
+            return FS_FILE_USERABORT; // the message above already explains it; no second error box
+        }
+        if flags & FS_COPYFLAGS_RESUME != 0 {
+            return FS_FILE_NOTSUPPORTED;
+        }
+        let Some(loc) = location::parse(remote) else { return FS_FILE_WRITEERROR };
+        if flags & FS_COPYFLAGS_OVERWRITE == 0 && device::exists(&loc) {
+            return FS_FILE_EXISTS;
+        }
+        let Ok(mut file) = std::fs::File::open(local) else { return FS_FILE_READERROR };
+        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let code = match device::write(&loc, &mut file, size, progress) {
+            Ok(ReadEnd::Done) => FS_FILE_OK,
+            Ok(ReadEnd::Aborted) => FS_FILE_USERABORT,
+            Ok(ReadEnd::WriteFailed) | Err(_) => FS_FILE_WRITEERROR,
+        };
+        if code == FS_FILE_OK && flags & FS_COPYFLAGS_MOVE != 0 {
+            drop(file);
+            let _ = std::fs::remove_file(local);
+        }
+        code
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsPutFileW(local: *const u16, remote: *const u16, copy_flags: c_int) -> c_int {
+        catch_unwind(|| {
+            let (nr, proc_) = *PLUGIN.lock().unwrap();
+            let mut progress = |done: u64, total: u64| -> bool {
+                let Some(p) = proc_ else { return true };
+                let percent = if total == 0 { 100 } else { (done * 100 / total).min(100) as c_int };
+                p(nr, local, remote, percent) == 0
+            };
+            put_file(&wide_str(local), &wide_str(remote), copy_flags, &mut progress)
+        })
+        .unwrap_or(FS_FILE_WRITEERROR)
+    }
+
+    /// New folder (F7, and folders of a copy): part of copying to the device.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsMkDirW(path: *const u16) -> c_int {
+        catch_unwind(|| {
+            if !crate::config::allowed(crate::config::COPY) {
+                refuse("Creating folders", crate::config::COPY);
+                return false;
+            }
+            location::parse(&wide_str(path)).is_some_and(|loc| device::mkdir(&loc).is_ok())
+        })
+        .unwrap_or(false) as c_int
+    }
+
+    fn delete(path: *const u16) -> bool {
+        if !crate::config::allowed(crate::config::DELETE) {
+            refuse("Deleting", crate::config::DELETE);
+            return false;
+        }
+        let path = wide_str(path);
+        !is_message(&path) && location::parse(&path).is_some_and(|loc| device::remove(&loc).is_ok())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsDeleteFileW(path: *const u16) -> c_int {
+        catch_unwind(|| delete(path)).unwrap_or(false) as c_int
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsRemoveDirW(path: *const u16) -> c_int {
+        catch_unwind(|| delete(path)).unwrap_or(false) as c_int
     }
 
     #[unsafe(no_mangle)]
@@ -1049,7 +1305,7 @@ mod wfx {
         #[test]
         fn entries_fill_find_data() {
             let mut d = zeroed_w();
-            fill(&mut d, &Entry { name: "Ünïcode.jpg".into(), dir: false, size: 5_000_000_000, mtime_ns: 1 });
+            fill(&mut d, &Entry { name: "Ünïcode.jpg".into(), dir: false, size: 5_000_000_000, mtime_ns: 1 }, false);
             assert_eq!((d.nFileSizeHigh, d.nFileSizeLow), (1, 705_032_704));
             assert_eq!(String::from_utf16_lossy(&d.cFileName[..11]), "Ünïcode.jpg");
             assert_eq!(d.dwFileAttributes, FILE_ATTRIBUTE_READONLY);
@@ -1075,6 +1331,18 @@ mod wfx {
         }
 
         #[test]
+        fn writing_is_refused_until_allowed() {
+            // No ini known (tests): everything that changes the device is off.
+            assert_eq!(put_file("C:\\nope", "\\iPad (1)\\Media\\x", 0, &mut |_, _| true), FS_FILE_USERABORT);
+            let w = wide_z("\\iPad (1)\\Media\\x");
+            assert_eq!(FsDeleteFileW(w.as_ptr()), 0);
+            assert_eq!(FsMkDirW(w.as_ptr()), 0);
+            let mut d = zeroed_w();
+            fill(&mut d, &Entry { name: "a".into(), dir: false, size: 1, mtime_ns: 0 }, true);
+            assert_eq!(d.dwFileAttributes, FILE_ATTRIBUTE_NORMAL);
+        }
+
+        #[test]
         fn move_and_resume_are_refused_before_touching_anything() {
             assert_eq!(get_file("\\x (1)\\Media\\a", "C:\\nope", FS_COPYFLAGS_MOVE, &mut |_, _| true), FS_FILE_NOTSUPPORTED);
         }
@@ -1094,6 +1362,26 @@ mod live {
             println!("  {}{}  {} bytes  mtime {}", e.name, if e.dir { "\\" } else { "" }, e.size, e.mtime_ns);
         }
         list
+    }
+
+    #[test]
+    #[ignore]
+    fn creates_and_deletes_a_folder_when_allowed() {
+        let ini = std::env::temp_dir().join(format!("idevicefs-live-{}.ini", std::process::id()));
+        std::fs::write(&ini, "[idevicefs]\nAllowCopyToDevice=1\nAllowDelete=1\n").unwrap();
+        *crate::config::INI.lock().unwrap() = Some(ini.clone());
+        let devices = show("\\");
+        let device = &devices.first().expect("no device connected").name;
+        let apps = device::list(&parse(&format!("\\{device}\\Apps")).unwrap()).unwrap();
+        let app = apps.iter().find(|a| a.name.starts_with("VLC")).or(apps.first()).expect("an app").name.clone();
+        let folder = format!("\\{device}\\Apps\\{app}\\Documents\\idevicefs-test-{}", std::process::id());
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
+        assert_eq!(crate::wfx::FsMkDirW(wide(&folder).as_ptr()), 1, "mkdir {folder}");
+        assert!(device::exists(&parse(&folder).unwrap()), "{folder} exists");
+        assert_eq!(crate::wfx::FsRemoveDirW(wide(&folder).as_ptr()), 1, "rmdir {folder}");
+        assert!(!device::exists(&parse(&folder).unwrap()), "{folder} is gone");
+        println!("created and deleted {folder}");
+        let _ = std::fs::remove_file(ini);
     }
 
     #[test]

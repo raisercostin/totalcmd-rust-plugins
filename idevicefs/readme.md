@@ -12,8 +12,27 @@ Total Commander file-system plugin to browse an iPad or iPhone over USB, without
   `Documents` folder: books in Bluefire Reader, videos in VLC, files in Documents, FileBrowser, ... The device opens
   only these apps' Documents; other apps' data is reachable only through a backup.
 - **Copy to Windows** (F5, or Enter on a file to open it): keeps the file's date, shows progress, can be aborted.
-- **Read-only**: nothing on the device is changed (no upload, rename or delete).
+- **Copy to the device, new folder, delete**: off until you allow them (see Permissions). Files show as read-only
+  while delete is off.
 - Problems (libimobiledevice or Apple's driver missing, device unplugged) show as one entry whose name is the message.
+
+## Permissions
+
+Everything that changes the device is off at first. Allow it in Total Commander's plugin ini (`fsplugin.ini` in the
+Total Commander folder, the file Total Commander names to the plugin):
+
+```ini
+[idevicefs]
+AllowCopyToDevice=1   ; F5 / F6 to the device, F7 new folder
+AllowDelete=1         ; F8 delete files and folders
+```
+
+The plugin reads it on every operation, so a change applies at once. Trying a refused action shows a message with
+the line to add and the ini's path, once per operation.
+
+Careful: deleting photos in `Media\DCIM` removes the files but not their entries in the Photos database, so the
+Photos app then shows broken thumbnails. Deleting in an app's `Documents` is safe. Copying to the device needs free
+space on it.
 
 ## Requirements
 
