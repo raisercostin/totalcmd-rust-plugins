@@ -904,7 +904,9 @@ mod wfx {
     static REQUEST: Mutex<Option<RequestProcW>> = Mutex::new(None);
     /// When the last "not allowed" message was shown: one per operation, not one per file.
     static LAST_REFUSAL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    const RT_MSGOK: c_int = 7;
+    // fsplugin.h: RT_Other 0, UserName 1, Password 2, Account 3, UserNameFirewall 4, PasswordFirewall 5,
+    // TargetDir 6, URL 7, MsgOK 8, MsgYesNo 9, MsgOKCancel 10.
+    const RT_MSGOK: c_int = 8;
 
     fn wide_z(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
@@ -917,11 +919,16 @@ mod wfx {
             return;
         }
         *last = Some(std::time::Instant::now());
+        drop(last);
         let (nr, _) = *PLUGIN.lock().unwrap();
-        if let Some(request) = *REQUEST.lock().unwrap() {
+        // Copy the callback out: no lock may be held while the dialog is open (TC may call the plugin meanwhile).
+        let request = *REQUEST.lock().unwrap();
+        if let Some(request) = request {
             let title = wide_z("idevicefs");
             let text = wide_z(&crate::config::how_to_allow(action, key));
-            request(nr, RT_MSGOK, title.as_ptr(), text.as_ptr(), std::ptr::null_mut(), 0);
+            // Total Commander reads (and may write) ReturnedText even for RT_MsgOK: a null pointer crashes it.
+            let mut returned = [0u16; 1024];
+            request(nr, RT_MSGOK, title.as_ptr(), text.as_ptr(), returned.as_mut_ptr(), returned.len() as c_int);
         }
     }
 
