@@ -1,6 +1,7 @@
 # Acts
 
 - [ ] `act01` idevicefs: Total Commander plugin to browse an iPad/iPhone over USB #status/open
+  - [x] `act10` Allow copy to the device and delete behind fsplugin.ini permissions #status/closed
   - [x] `act09` Keep at most 2 app containers open; say why the device refuses a service #status/closed
   - [x] `act08` rbang build idevicefs.rs alone produces the plugin and the install zip #status/closed
   - [x] `act07` Single source file: pluginst.inf inline, zip from rbang export zip #status/closed
@@ -58,6 +59,11 @@
 - 2026-12-06T12:38:03+02 #actor/actor01 moved parent="act01"
 - 2026-12-06T12:38:03+02 #actor/actor01 closed reason="Bug from Total Commander: after opening ~5 apps every new app failed ('house_arrest failed (-256)'), already opened folders kept working from the connection cache. Cause: one house_arrest+AFC connection kept open per app, never closed; the device limits open services (real lockdown error -12 once started via lockdownd_start_service). Fix: services start through lockdown (start_service) so errors are named (locked, too many connections, not trusted, disconnected); at most MAX_OPEN_APPS=2 app containers open (LRU, recent_apps), and on refusal all app containers are closed and the open retried once. Error entries ('! ...') are no longer opened or copied (FsExecuteFileW -> FS_EXEC_OK, FsGetFileW -> not supported). Live test opens_every_shared_app_in_a_row: 16/16 ok (with TC also connected); browse_and_copy ok; 9 unit tests pass. Rebuilt idevicefs.wfx64 + zip."
 
+### act10
+- 2026-12-06T12:50:10+02 #actor/actor01 created title="Allow copy to the device and delete behind fsplugin.ini permissions"
+- 2026-12-06T12:50:10+02 #actor/actor01 moved parent="act01"
+- 2026-12-06T12:50:11+02 #actor/actor01 closed reason="FsSetDefaultParams stores TC's plugin ini path; [idevicefs] AllowCopyToDevice / AllowDelete (default off), read on every operation. FsPutFileW (AFC write in 1 MiB chunks, progress, abort removes the partial file, exists/overwrite, move deletes the local file), FsMkDirW (needs AllowCopyToDevice), FsDeleteFileW/FsRemoveDirW (need AllowDelete). Refused: RequestProcW RT_MsgOK with the [idevicefs] line to add and the ini path, at most every 5 s, then FS_FILE_USERABORT/false so TC adds no second error. Files are read-only in listings while delete is off. Tests: flags_are_read_from_their_section_only, writing_is_refused_until_allowed (11 unit pass); live creates_and_deletes_a_folder_when_allowed: mkdir + rmdir in VLC Documents ok. Readme Permissions section incl. DCIM/Photos database warning."
+
 ## Graph
 
 | Relation | From | To |
@@ -70,6 +76,7 @@
 | `contains` | `act01` | `act07` |
 | `contains` | `act01` | `act08` |
 | `contains` | `act01` | `act09` |
+| `contains` | `act01` | `act10` |
 
 ```mermaid
 flowchart LR
@@ -82,6 +89,7 @@ flowchart LR
   act07["act07 Single source file: pluginst.inf inline, zip from rbang export zip"]
   act08["act08 rbang build idevicefs.rs alone produces the plugin and the install zip"]
   act09["act09 Keep at most 2 app containers open; say why the device refuses a service"]
+  act10["act10 Allow copy to the device and delete behind fsplugin.ini permissions"]
   act01 -->|contains| act02
   act01 -->|contains| act03
   act01 -->|contains| act04
@@ -90,4 +98,5 @@ flowchart LR
   act01 -->|contains| act07
   act01 -->|contains| act08
   act01 -->|contains| act09
+  act01 -->|contains| act10
 ```
