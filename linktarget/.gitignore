@@ -1,0 +1,7 @@
+/target/
+*.exe
+*.pdb
+*.wdx
+*.wdx64
+*.a
+*.zip
