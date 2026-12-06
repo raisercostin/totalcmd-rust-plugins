@@ -1,6 +1,7 @@
 # Acts
 
 - [ ] `act01` idevicefs: Total Commander plugin to browse an iPad/iPhone over USB #status/open
+  - [x] `act11` Fix access violation when a refused upload or mkdir shows its message #status/closed
   - [x] `act10` Allow copy to the device and delete behind fsplugin.ini permissions #status/closed
   - [x] `act09` Keep at most 2 app containers open; say why the device refuses a service #status/closed
   - [x] `act08` rbang build idevicefs.rs alone produces the plugin and the install zip #status/closed
@@ -64,6 +65,11 @@
 - 2026-12-06T12:50:10+02 #actor/actor01 moved parent="act01"
 - 2026-12-06T12:50:11+02 #actor/actor01 closed reason="FsSetDefaultParams stores TC's plugin ini path; [idevicefs] AllowCopyToDevice / AllowDelete (default off), read on every operation. FsPutFileW (AFC write in 1 MiB chunks, progress, abort removes the partial file, exists/overwrite, move deletes the local file), FsMkDirW (needs AllowCopyToDevice), FsDeleteFileW/FsRemoveDirW (need AllowDelete). Refused: RequestProcW RT_MsgOK with the [idevicefs] line to add and the ini path, at most every 5 s, then FS_FILE_USERABORT/false so TC adds no second error. Files are read-only in listings while delete is off. Tests: flags_are_read_from_their_section_only, writing_is_refused_until_allowed (11 unit pass); live creates_and_deletes_a_folder_when_allowed: mkdir + rmdir in VLC Documents ok. Readme Permissions section incl. DCIM/Photos database warning."
 
+### act11
+- 2026-12-06T13:06:06+02 #actor/actor01 created title="Fix access violation when a refused upload or mkdir shows its message"
+- 2026-12-06T13:06:06+02 #actor/actor01 moved parent="act01"
+- 2026-12-06T13:06:06+02 #actor/actor01 closed reason="User screenshots: TC 11.56 access violation (stack in TC, base 0400000) on F7 and on F5 upload to the iPad. Cause: refuse() called RequestProcW with type 7 = RT_URL (input box) instead of RT_MsgOK = 8, and ReturnedText = null, maxlen 0; TC wrote into it. Fix: RT_MSGOK = 8 (constants listed from fsplugin.h), 1024-char reply buffer, locks released before the modal dialog. 11 unit tests pass; rebuilt wfx64 + zip. To verify in TC after reinstall: F5/F7 on the iPad show the idevicefs message."
+
 ## Graph
 
 | Relation | From | To |
@@ -77,6 +83,7 @@
 | `contains` | `act01` | `act08` |
 | `contains` | `act01` | `act09` |
 | `contains` | `act01` | `act10` |
+| `contains` | `act01` | `act11` |
 
 ```mermaid
 flowchart LR
@@ -90,6 +97,7 @@ flowchart LR
   act08["act08 rbang build idevicefs.rs alone produces the plugin and the install zip"]
   act09["act09 Keep at most 2 app containers open; say why the device refuses a service"]
   act10["act10 Allow copy to the device and delete behind fsplugin.ini permissions"]
+  act11["act11 Fix access violation when a refused upload or mkdir shows its message"]
   act01 -->|contains| act02
   act01 -->|contains| act03
   act01 -->|contains| act04
@@ -99,4 +107,5 @@ flowchart LR
   act01 -->|contains| act08
   act01 -->|contains| act09
   act01 -->|contains| act10
+  act01 -->|contains| act11
 ```
