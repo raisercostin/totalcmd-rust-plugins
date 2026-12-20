@@ -10,6 +10,7 @@ install zip.
 | [idevicefs](idevicefs/readme.md) | file system (WFX) | browse an iPad or iPhone over USB: media and shared app files, copy, settings |
 | [linktarget](linktarget/readme.md) | content (WDX) | columns with the target of symbolic links and junctions |
 | [plistview](plistview/readme.md) | lister (WLX) | Apple property lists (binary and XML `.plist`) as readable text |
+| [SQLiteFreeViewer](SQLiteFreeViewer/readme.md) | lister (WLX) | SQLite databases: grid, tables, queries, records, read-only, with a current SQLite; huge tables scroll |
 
 ## Install
 

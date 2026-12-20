@@ -2,6 +2,9 @@
 
 - [ ] `act01` rsync plugin: browse and copy with rsync (daemon rsync:// modules or over ssh), delta copies, from Total Commander #status/open
 - [ ] `act02` sqlite plugin for SQLite 3 databases (sms.db, Manifest.db, *.sqlitedb): lister with schema, tables and rows; maybe a file system view with tables as folders and rows as CSV #status/open
+  - [ ] `act06` SQLiteFreeViewer right-click menu: column widths (to text, long to 50%/25%, fit window), copy, view record, table info, integrity check, reload table/database, filter, setup, about #status/open
+  - [ ] `act05` SQLiteFreeViewer grid: table dropdown, query box, record view, info page, copy as TSV, search, status bar, rowid paging #status/open
+  - [ ] `act04` SQLiteFreeViewer: read-only lister with a current bundled SQLite; detects by header #status/open
 - [x] `act03` one project for all Total Commander Rust plugins: merge linktarget, idevicefs, plistview with history into totalcmd-plugins, one folder per plugin, shared readme and acts #status/closed
 
 ## Authors
@@ -18,3 +21,36 @@
 ### act03
 - 2026-12-06T18:43:30+02 #actor/actor01 created title="one project for all Total Commander Rust plugins: merge linktarget, idevicefs, plistview with history into totalcmd-plugins, one folder per plugin, shared readme and acts"
 - 2026-12-06T18:53:20+02 #actor/actor01 closed reason="Merged with history: the 11 commits of linktarget, idevicefs and plistview replayed in date order into this repo, each into its folder; every plugin folder byte-identical to its original repo (same git tree hashes); per-plugin .act kept, root .act for project work; remote totalcmd-rust-plugins"
+
+### act04
+- 2026-12-20T17:08:41+02 #actor/actor01 created title="sqliteview: read-only text lister (tables, schema, first rows) with a current bundled SQLite; detects by header"
+- 2026-12-20T17:08:41+02 #actor/actor01 moved parent="act02"
+- 2026-12-20T17:30:22+02 #actor/actor01 updated title="SQLiteFreeViewer: read-only lister with a current bundled SQLite; detects by header"
+
+### act05
+- 2026-12-20T17:18:01+02 #actor/actor01 created title="sqliteview v2: grid, table dropdown, query box, record view, info page, copy as TSV, search, status bar"
+- 2026-12-20T17:18:01+02 #actor/actor01 moved parent="act02"
+- 2026-12-20T17:30:22+02 #actor/actor01 updated title="SQLiteFreeViewer grid: table dropdown, query box, record view, info page, copy as TSV, search, status bar, rowid paging"
+
+### act06
+- 2026-12-20T17:30:22+02 #actor/actor01 created title="SQLiteFreeViewer right-click menu: column widths (to text, long to 50%/25%, fit window), copy, view record, table info, integrity check, reload table/database, filter, setup, about"
+- 2026-12-20T17:30:22+02 #actor/actor01 moved parent="act02"
+
+## Graph
+
+| Relation | From | To |
+| --- | --- | --- |
+| `contains` | `act02` | `act04` |
+| `contains` | `act02` | `act05` |
+| `contains` | `act02` | `act06` |
+
+```mermaid
+flowchart LR
+  act02["act02 sqlite plugin for SQLite 3 databases (sms.db, Manifest.db, *.sqlitedb): lister with schema, tables and rows; maybe a file system view with tables as folders and rows as CSV"]
+  act04["act04 SQLiteFreeViewer: read-only lister with a current bundled SQLite; detects by header"]
+  act05["act05 SQLiteFreeViewer grid: table dropdown, query box, record view, info page, copy as TSV, search, status bar, rowid paging"]
+  act06["act06 SQLiteFreeViewer right-click menu: column widths (to text, long to 50%/25%, fit window), copy, view record, table info, integrity check, reload table/database, filter, setup, about"]
+  act02 -->|contains| act04
+  act02 -->|contains| act05
+  act02 -->|contains| act06
+```
