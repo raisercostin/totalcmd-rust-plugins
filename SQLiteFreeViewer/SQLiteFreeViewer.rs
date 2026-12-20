@@ -873,18 +873,24 @@ mod ui {
     use std::path::Path;
     use std::sync::OnceLock;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject, GetSysColorBrush, InvalidateRect};
+    use windows_sys::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject, InvalidateRect};
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     use windows_sys::Win32::UI::Controls::*;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_BACK, VK_ESCAPE, VK_F2, VK_F7, VK_RETURN, VK_TAB};
-    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     use windows_sys::w;
 
-    const CLASS: &str = "SQLiteFreeViewer";
     const WM_ROWS: u32 = WM_APP + 1;
+    const WM_FOCUS: u32 = WM_APP + 2;
+
+    /// The grid, or the text panel when it is shown.
+    fn focus_main(v: &Viewer) {
+        // SAFETY: focus one of our own controls.
+        unsafe { SetFocus(if v.mode.get() == Mode::Grid { v.list } else { v.text }) };
+    }
     const TOP: i32 = 34;
     const ODD_ROW: u32 = 0x00F6_F2EE; // BGR: a light blue-grey for every second row
     const CF_UNICODETEXT: u32 = 13;
@@ -913,30 +919,21 @@ mod ui {
         unsafe { GetModuleHandleW(std::ptr::null()) }
     }
 
-    fn class() -> Vec<u16> {
-        static REGISTERED: OnceLock<()> = OnceLock::new();
-        let name = window::wide(CLASS);
-        REGISTERED.get_or_init(|| {
-            // SAFETY: registers the container class once per process, with our window procedure.
+    /// The list view, status bar and combo box classes (system classes: nothing of ours is registered).
+    ///
+    /// No window class of our own: Total Commander unloads a lister plugin when Lister closes, and a class
+    /// registered by the plugin stays behind with its window procedure pointing into the unloaded DLL. The next
+    /// view then got that stale class and Total Commander crashed (access violation in ntdll). The container is a
+    /// plain STATIC control with a subclass instead, and every subclass is removed in WM_NCDESTROY.
+    fn init_controls() {
+        static DONE: OnceLock<()> = OnceLock::new();
+        DONE.get_or_init(|| {
+            // SAFETY: registers the common control classes in comctl32 (a system DLL), once per plugin load.
             unsafe {
-                let mut icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };
-                InitCommonControlsEx(&mut icc);
-                let wc = WNDCLASSW {
-                    style: 0,
-                    lpfnWndProc: Some(proc),
-                    cbClsExtra: 0,
-                    cbWndExtra: 0,
-                    hInstance: module(),
-                    hIcon: std::ptr::null_mut(),
-                    hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
-                    hbrBackground: GetSysColorBrush(15), // COLOR_BTNFACE
-                    lpszMenuName: std::ptr::null(),
-                    lpszClassName: name.as_ptr(),
-                };
-                RegisterClassW(&wc);
+                let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };
+                InitCommonControlsEx(&icc);
             }
         });
-        name
     }
 
     fn child(class: *const u16, text: &str, style: u32, ex: u32, parent: HWND, id: usize) -> HWND {
@@ -952,13 +949,13 @@ mod ui {
     /// The viewer for `path` inside Lister's window `parent`, or null when it is not an SQLite database.
     pub fn create(parent: HWND, path: &Path, wrap: bool) -> HWND {
         let Some(data) = Data::open(path) else { return std::ptr::null_mut() };
-        let class = class();
+        init_controls();
         // SAFETY: Win32 window creation on Lister's thread; the viewer state lives in a Box owned by the window
         // (GWLP_USERDATA) and freed in WM_NCDESTROY.
         unsafe {
             let mut rect: RECT = std::mem::zeroed();
             GetClientRect(parent, &mut rect);
-            let hwnd = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, rect.right - rect.left, rect.bottom - rect.top, parent, std::ptr::null_mut(), module(), std::ptr::null());
+            let hwnd = CreateWindowExW(0, w!("STATIC"), std::ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, rect.right - rect.left, rect.bottom - rect.top, parent, std::ptr::null_mut(), module(), std::ptr::null());
             if hwnd.is_null() {
                 return hwnd;
             }
@@ -984,6 +981,7 @@ mod ui {
             let viewer = Box::new(Viewer { data: RefCell::new(data), hwnd, list, combo, query, status, text, mode: Cell::new(Mode::Grid), shown_rows: Cell::new(0) });
             let ptr = Box::into_raw(viewer);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
+            SetWindowSubclass(hwnd, Some(container), 0, 0);
             for (h, id) in [(list, 1), (query, 2), (combo, 3), (text, 4)] {
                 SetWindowSubclass(h, Some(keys), id, ptr as usize);
             }
@@ -1000,6 +998,10 @@ mod ui {
             }
             layout(v);
             refresh(v);
+            // Keys go to the grid (arrows move through rows), not the dropdown (arrows would switch tables). Again
+            // after Lister has finished its own setup, which may move the focus.
+            focus_main(v);
+            PostMessageW(hwnd, WM_FOCUS, 0, 0);
             hwnd
         }
     }
@@ -1289,6 +1291,12 @@ mod ui {
     unsafe extern "system" fn keys(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, id: usize, data: usize) -> LRESULT {
         let handled = std::panic::catch_unwind(|| {
             // SAFETY: `data` is the Viewer pointer given to SetWindowSubclass; it outlives the subclass.
+            if msg == WM_NCDESTROY {
+                // SAFETY: a subclass must be removed before its window is gone (nothing may point into this DLL
+                // after Total Commander unloads it).
+                unsafe { RemoveWindowSubclass(hwnd, Some(keys), id) };
+                return None;
+            }
             let v = unsafe { &*(data as *const Viewer) };
             let ctrl = unsafe { GetKeyState(0x11) } < 0;
             let shift = unsafe { GetKeyState(0x10) } < 0;
@@ -1364,7 +1372,8 @@ mod ui {
         }
     }
 
-    unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    /// The container's subclass procedure (the container is a STATIC control, see init_controls).
+    unsafe extern "system" fn container(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
         let handled = std::panic::catch_unwind(|| {
             let v = viewer(hwnd)?;
             match msg {
@@ -1372,9 +1381,8 @@ mod ui {
                     layout(v);
                     Some(0)
                 }
-                WM_SETFOCUS => {
-                    // SAFETY: focus the visible main control.
-                    unsafe { SetFocus(if v.mode.get() == Mode::Grid { v.list } else { v.text }) };
+                WM_SETFOCUS | WM_FOCUS => {
+                    focus_main(v);
                     Some(0)
                 }
                 WM_COMMAND if lparam == v.combo as isize && ((wparam >> 16) & 0xFFFF) as u32 == CBN_SELCHANGE => {
@@ -1427,8 +1435,10 @@ mod ui {
                     }
                 }
                 WM_NCDESTROY => {
-                    // SAFETY: take back the Box made in create(); nothing uses the pointer afterwards.
+                    // SAFETY: the children are gone by now (their subclasses removed themselves); remove ours,
+                    // then take back the Box made in create(); nothing uses the pointer afterwards.
                     unsafe {
+                        RemoveWindowSubclass(hwnd, Some(container), 0);
                         let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Viewer;
                         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                         if !p.is_null() {
@@ -1442,8 +1452,8 @@ mod ui {
         });
         match handled {
             Ok(Some(r)) => r,
-            // SAFETY: default processing for everything else.
-            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            // SAFETY: the STATIC control's own processing for everything else.
+            _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
         }
     }
 }
@@ -1768,6 +1778,43 @@ mod tests {
         println!("{}\n... info page rendered in {:.2}s", overview.join("\n"), started.elapsed().as_secs_f64());
     }
 
+    /// What Total Commander does: load the built plugin, show a view, close it, unload the DLL; three times. Nothing
+    /// of the plugin may stay registered after an unload (a stale window class crashed Total Commander on the next
+    /// view). Needs `rbang build SQLiteFreeViewer.rs` first.
+    #[test]
+    #[ignore]
+    fn the_plugin_survives_being_loaded_and_unloaded_like_total_commander_does() {
+        use windows_sys::Win32::Foundation::{FreeLibrary, HWND};
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, GetClassInfoW, WNDCLASSW, WS_OVERLAPPEDWINDOW};
+        // SQLITEFREEVIEWER_DLL tests another build, e.g. an installed one.
+        let dll = std::env::var("SQLITEFREEVIEWER_DLL").map(PathBuf::from).unwrap_or_else(|_| std::path::Path::new(file!()).with_extension("wlx64"));
+        assert!(dll.exists(), "build it first: {}", dll.display());
+        let path = temp("reload.db");
+        drop(sample(&path));
+        let db = crate::window::wide(&path.to_string_lossy());
+        // SAFETY: a throwaway top-level window as Lister's stand-in; the DLL's exports have the listplug.h types.
+        unsafe {
+            let parent = CreateWindowExW(0, windows_sys::w!("STATIC"), windows_sys::w!("reload test"), WS_OVERLAPPEDWINDOW, 0, 0, 800, 500, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            for round in 0..3 {
+                let module = LoadLibraryW(crate::window::wide(&dll.to_string_lossy()).as_ptr());
+                assert!(!module.is_null(), "round {round}: cannot load {}", dll.display());
+                let load: extern "system" fn(HWND, *const u16, i32) -> HWND = std::mem::transmute(GetProcAddress(module, c"ListLoadW".as_ptr() as *const u8).unwrap());
+                let close: extern "system" fn(HWND) = std::mem::transmute(GetProcAddress(module, c"ListCloseWindow".as_ptr() as *const u8).unwrap());
+                let view = load(parent, db.as_ptr(), 0);
+                assert!(!view.is_null(), "round {round}: no view");
+                close(view);
+                assert_ne!(FreeLibrary(module), 0);
+                let mut wc: WNDCLASSW = std::mem::zeroed();
+                for name in ["SQLiteFreeViewer", "sqliteview"] {
+                    let found = GetClassInfoW(GetModuleHandleW(std::ptr::null()), crate::window::wide(name).as_ptr(), &mut wc) != 0;
+                    assert!(!found, "round {round}: window class {name} left behind after the unload");
+                }
+            }
+            DestroyWindow(parent);
+        }
+    }
+
     /// The viewer inside a real window: grid rows, a query from the query box, search, record view.
     #[test]
     #[ignore]
@@ -1793,6 +1840,8 @@ mod tests {
         assert_eq!(crate::wlx::ListSearchTextW(hwnd, needle.as_ptr(), crate::search::FIRST), 0);
         crate::ui::run_query(v, "select * from items where n < 10");
         assert_eq!(count(), 10);
+        // The grid has the keyboard focus, not the table dropdown.
+        assert_eq!(unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() }, v.list);
         crate::wlx::ListCloseWindow(hwnd);
         // SAFETY: created above.
         unsafe { DestroyWindow(parent) };
