@@ -73,7 +73,11 @@ mod log {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("rsyncfs")
     }
 
+    /// Size runs, copies and listings log from several threads: one line at a time.
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     pub fn line(label: &str, msg: &str) {
+        let _one_at_a_time = WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let d = dir();
         let _ = std::fs::create_dir_all(&d);
         let p = d.join("rsyncfs.log");
@@ -637,7 +641,14 @@ mod sizes {
     }
 
     static CACHE: Mutex<Option<HashMap<String, HashMap<String, Size>>>> = Mutex::new(None);
-    static RUNNING: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    /// Folders waiting to be measured (newest last) and those being measured now.
+    struct Jobs {
+        queued: Vec<(String, String)>,
+        running: Vec<(String, String)>,
+    }
+    static JOBS: Mutex<Jobs> = Mutex::new(Jobs { queued: Vec::new(), running: Vec::new() });
+    /// Runs at once (each its own ssh + du on the server).
+    const WORKERS: usize = 3;
     static DONE: Condvar = Condvar::new();
     /// Bumped by FsContentStopGetValue: waiting for a size stops.
     pub static STOP: AtomicU64 = AtomicU64::new(0);
@@ -680,38 +691,55 @@ mod sizes {
         with_host(host, |m| m.get(path).copied())
     }
 
-    fn covered(running: &[(String, String)], host: &str, path: &str) -> bool {
-        running.iter().any(|(h, d)| h == host && paths::under(path, d))
+    fn pending(j: &Jobs, host: &str, dir: &str) -> bool {
+        j.queued.iter().chain(&j.running).any(|(h, d)| h == host && d == dir)
     }
 
-    pub fn scanning(host: &str, path: &str) -> bool {
-        covered(&RUNNING.lock().unwrap(), host, path)
+    /// `dir` is queued or being measured.
+    pub fn scanning(host: &str, dir: &str) -> bool {
+        pending(&JOBS.lock().unwrap(), host, dir)
     }
 
-    /// Starts measuring `dir` (all folders under it) unless a run that covers it is already going.
+    /// Measures `dir` and all folders under it in the background. Each folder gets its own run, so a long one
+    /// (a whole volume) never holds up the folder being looked at; the newest request goes first.
     pub fn refresh(host: &str, dir: &str) {
-        let mut running = RUNNING.lock().unwrap();
-        if covered(&running, host, dir) {
+        let mut j = JOBS.lock().unwrap();
+        if pending(&j, host, dir) {
             return;
         }
-        running.push((host.to_string(), dir.to_string()));
-        drop(running);
-        let (host, dir) = (host.to_string(), dir.to_string());
-        std::thread::spawn(move || {
-            let _ = std::panic::catch_unwind(|| job(&host, &dir));
-            let mut running = RUNNING.lock().unwrap();
-            running.retain(|(h, d)| !(h == &host && d == &dir));
-            DONE.notify_all();
-        });
+        j.queued.push((host.to_string(), dir.to_string()));
+        if j.running.len() < WORKERS {
+            let next = j.queued.pop().unwrap();
+            j.running.push(next.clone());
+            drop(j);
+            std::thread::spawn(move || worker(next));
+        }
     }
 
-    /// Waits until no run covers `path`; false when Total Commander asked to stop waiting.
-    pub fn wait(host: &str, path: &str) -> bool {
+    fn worker(mut next: (String, String)) {
+        loop {
+            let _ = std::panic::catch_unwind(|| job(&next.0, &next.1));
+            let mut j = JOBS.lock().unwrap();
+            j.running.retain(|r| r != &next);
+            DONE.notify_all();
+            match j.queued.pop() {
+                Some(n) => {
+                    j.running.push(n.clone());
+                    next = n;
+                }
+                None => return,
+            }
+        }
+    }
+
+    /// Waits until `dir` is measured (at most two minutes); false when Total Commander asked to stop waiting.
+    pub fn wait(host: &str, dir: &str) -> bool {
         let stop = STOP.load(Ordering::SeqCst);
-        let mut running = RUNNING.lock().unwrap();
-        while covered(&running, host, path) {
-            running = DONE.wait_timeout(running, std::time::Duration::from_millis(300)).unwrap().0;
-            if STOP.load(Ordering::SeqCst) != stop {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let mut j = JOBS.lock().unwrap();
+        while pending(&j, host, dir) {
+            j = DONE.wait_timeout(j, std::time::Duration::from_millis(300)).unwrap().0;
+            if STOP.load(Ordering::SeqCst) != stop || std::time::Instant::now() > until {
                 return false;
             }
         }
@@ -1363,11 +1391,14 @@ mod wfx {
     }
 
     fn status(remote_dir: &str, start_end: c_int, op: c_int) {
+        if op != 1 {
+            // every operation but plain listing: shows what Total Commander does on Space, F5, search
+            crate::log::line("dbug>", &format!("FsStatusInfo op {op} {} in {remote_dir}", if start_end == FS_STATUS_START { "start" } else { "end" }));
+        }
         if !prefetch::walks_folders(op) {
             return;
         }
         let Some((host, dir)) = paths::split(remote_dir) else { return };
-        crate::log::line("info>", &format!("operation {op} {} in {host}:{dir}", if start_end == FS_STATUS_START { "starts" } else { "ends" }));
         if start_end == FS_STATUS_START { prefetch::start(&host, &dir) } else { prefetch::end(&host, &dir) }
     }
 
@@ -1502,18 +1533,22 @@ mod wfx {
             return if field == 2 { Value::Empty } else { Value::Bytes(e.size) };
         }
         let answer = |s: sizes::Size| if field == 2 { Value::Time(s.scanned * 1_000_000_000) } else { Value::Bytes(s.bytes) };
+        // One run for the folder being looked at covers all its subfolders; at the top level each folder runs
+        // alone (a run over / would measure every volume before showing anything).
         let parent = paths::parent(&remote);
+        let job = if parent == "/" { remote.clone() } else { parent };
         if let Some(s) = sizes::lookup(&host, &remote) {
             if crate::now_unix().saturating_sub(s.scanned) > crate::config::size_max_age_secs() {
-                sizes::refresh(&host, &parent); // show the last value now, a fresh one next time
+                sizes::refresh(&host, &job); // show the last value now, a fresh one next time
             }
             return answer(s);
         }
-        sizes::refresh(&host, &parent);
+        sizes::refresh(&host, &job);
         if may_delay {
             return Value::Delayed; // Total Commander asks again from a background thread
         }
-        if !sizes::wait(&host, &remote) {
+        crate::log::line("info>", &format!("Size column waits for {host}:{job}"));
+        if !sizes::wait(&host, &job) {
             return Value::Empty;
         }
         sizes::lookup(&host, &remote).map_or(Value::Empty, answer)
@@ -1598,9 +1633,10 @@ mod wfx {
     #[unsafe(no_mangle)]
     pub extern "system" fn FsContentGetDefaultView(contents: *mut c_char, headers: *mut c_char, widths: *mut c_char, options: *mut c_char, maxlen: c_int) -> c_int {
         catch_unwind(|| {
-            put_ansi(contents, maxlen, "[=<fs>.Size]\\n[=tc.writedate] [=tc.writetime]");
-            put_ansi(headers, maxlen, "Size\\nDate");
-            put_ansi(widths, maxlen, "148,30,-70,120");
+            // tc.size is where Total Commander writes the result of Space; Total is the measured folder size
+            put_ansi(contents, maxlen, "[=tc.size]\\n[=<fs>.Size]\\n[=tc.writedate] [=tc.writetime]");
+            put_ansi(headers, maxlen, "Size\\nTotal\\nDate");
+            put_ansi(widths, maxlen, "148,30,-80,-70,120");
             put_ansi(options, maxlen, "-1|0");
             1
         })
@@ -1712,8 +1748,8 @@ mod live {
     fn folder_sizes_measured_in_the_background() {
         let h = host();
         sizes::refresh(&h, "/etc");
-        assert!(sizes::scanning(&h, "/etc/ssh"));
-        assert!(sizes::wait(&h, "/etc/ssh"));
+        assert!(sizes::scanning(&h, "/etc"));
+        assert!(sizes::wait(&h, "/etc"));
         let s = sizes::lookup(&h, "/etc").expect("size of /etc");
         println!("/etc = {} ({} bytes)", sizes::human(s.bytes), s.bytes);
         assert!(s.bytes > 0);

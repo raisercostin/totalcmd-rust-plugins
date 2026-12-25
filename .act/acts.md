@@ -1,7 +1,7 @@
 # Acts
 
 - [ ] `act01` rsync plugin: browse and copy with rsync (daemon rsync:// modules or over ssh), delta copies, from Total Commander #doing/actor01 #lease-start/1798224763 #lease-duration/PT1H #status/doing
-  - [ ] `act09` rsyncfs: check in Total Commander that Space, the Size column and the default view behave as designed #status/open
+  - [x] `act09` rsyncfs: check in Total Commander that Space, the Size column and the default view behave as designed #status/closed
   - [ ] `act08` rsyncfs: upload, mkdir, delete, rename behind _Settings permissions #status/open
   - [ ] `act07` rsyncfs: rsync:// daemon modules (no ssh shell): browse and sizes via rsync --list-only -r #status/open
 - [ ] `act02` sqlite plugin for SQLite 3 databases (sms.db, Manifest.db, *.sqlitedb): lister with schema, tables and rows; maybe a file system view with tables as folders and rows as CSV #status/open
@@ -52,6 +52,7 @@
 ### act09
 - 2026-12-25T21:09:25+02 #actor/actor01 created title="rsyncfs: check in Total Commander that Space, the Size column and the default view behave as designed"
 - 2026-12-25T21:09:25+02 #actor/actor01 moved parent="act01"
+- 2026-12-25T21:17:13+02 #actor/actor01 closed reason="checked in Total Commander 2026-12-25: Space on device-oneplus6T-costin (3923 folders, 249329 entries) = one find in 2.2s, total 217729226084 bytes in 6s; background du for 50250 folders in 17s matches (du -b also counts folder entries); default view shows Size and Total"
 
 ## Graph
 
