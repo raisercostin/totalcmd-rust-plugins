@@ -1,6 +1,9 @@
 # Acts
 
-- [ ] `act01` rsync plugin: browse and copy with rsync (daemon rsync:// modules or over ssh), delta copies, from Total Commander #status/open
+- [ ] `act01` rsync plugin: browse and copy with rsync (daemon rsync:// modules or over ssh), delta copies, from Total Commander #doing/actor01 #lease-start/1798224763 #lease-duration/PT1H #status/doing
+  - [ ] `act09` rsyncfs: check in Total Commander that Space, the Size column and the default view behave as designed #status/open
+  - [ ] `act08` rsyncfs: upload, mkdir, delete, rename behind _Settings permissions #status/open
+  - [ ] `act07` rsyncfs: rsync:// daemon modules (no ssh shell): browse and sizes via rsync --list-only -r #status/open
 - [ ] `act02` sqlite plugin for SQLite 3 databases (sms.db, Manifest.db, *.sqlitedb): lister with schema, tables and rows; maybe a file system view with tables as folders and rows as CSV #status/open
   - [ ] `act06` SQLiteFreeViewer right-click menu: column widths (to text, long to 50%/25%, fit window), copy, view record, table info, integrity check, reload table/database, filter, setup, about #status/open
   - [ ] `act05` SQLiteFreeViewer grid: table dropdown, query box, record view, info page, copy as TSV, search, status bar, rowid paging #status/open
@@ -14,6 +17,8 @@
 
 ### act01
 - 2026-12-06T18:43:30+02 #actor/actor01 created title="rsync plugin: browse and copy with rsync (daemon rsync:// modules or over ssh), delta copies, from Total Commander"
+- 2026-12-25T20:52:43+02 #actor/actor01 started duration="PT1H" expires-unix="1798228363"
+- 2026-12-25T20:52:43+02 #actor/actor01 added content="act01-rsync-plugin-browse-and-copy-with-rsync-daemon-r.md"
 
 ### act02
 - 2026-12-06T18:43:30+02 #actor/actor01 created title="sqlite plugin for SQLite 3 databases (sms.db, Manifest.db, *.sqlitedb): lister with schema, tables and rows; maybe a file system view with tables as folders and rows as CSV"
@@ -36,20 +41,42 @@
 - 2026-12-20T17:30:22+02 #actor/actor01 created title="SQLiteFreeViewer right-click menu: column widths (to text, long to 50%/25%, fit window), copy, view record, table info, integrity check, reload table/database, filter, setup, about"
 - 2026-12-20T17:30:22+02 #actor/actor01 moved parent="act02"
 
+### act07
+- 2026-12-25T21:09:24+02 #actor/actor01 created title="rsyncfs: rsync:// daemon modules (no ssh shell): browse and sizes via rsync --list-only -r"
+- 2026-12-25T21:09:24+02 #actor/actor01 moved parent="act01"
+
+### act08
+- 2026-12-25T21:09:25+02 #actor/actor01 created title="rsyncfs: upload, mkdir, delete, rename behind _Settings permissions"
+- 2026-12-25T21:09:25+02 #actor/actor01 moved parent="act01"
+
+### act09
+- 2026-12-25T21:09:25+02 #actor/actor01 created title="rsyncfs: check in Total Commander that Space, the Size column and the default view behave as designed"
+- 2026-12-25T21:09:25+02 #actor/actor01 moved parent="act01"
+
 ## Graph
 
 | Relation | From | To |
 | --- | --- | --- |
+| `contains` | `act01` | `act07` |
+| `contains` | `act01` | `act08` |
+| `contains` | `act01` | `act09` |
 | `contains` | `act02` | `act04` |
 | `contains` | `act02` | `act05` |
 | `contains` | `act02` | `act06` |
 
 ```mermaid
 flowchart LR
+  act01["act01 rsync plugin: browse and copy with rsync (daemon rsync:// modules or over ssh), delta copies, from Total Commander"]
   act02["act02 sqlite plugin for SQLite 3 databases (sms.db, Manifest.db, *.sqlitedb): lister with schema, tables and rows; maybe a file system view with tables as folders and rows as CSV"]
   act04["act04 SQLiteFreeViewer: read-only lister with a current bundled SQLite; detects by header"]
   act05["act05 SQLiteFreeViewer grid: table dropdown, query box, record view, info page, copy as TSV, search, status bar, rowid paging"]
   act06["act06 SQLiteFreeViewer right-click menu: column widths (to text, long to 50%/25%, fit window), copy, view record, table info, integrity check, reload table/database, filter, setup, about"]
+  act07["act07 rsyncfs: rsync:// daemon modules (no ssh shell): browse and sizes via rsync --list-only -r"]
+  act08["act08 rsyncfs: upload, mkdir, delete, rename behind _Settings permissions"]
+  act09["act09 rsyncfs: check in Total Commander that Space, the Size column and the default view behave as designed"]
+  act01 -->|contains| act07
+  act01 -->|contains| act08
+  act01 -->|contains| act09
   act02 -->|contains| act04
   act02 -->|contains| act05
   act02 -->|contains| act06
