@@ -16,6 +16,11 @@ Network Neighborhood (`\\\`). Read-only: it never changes anything on the server
 - **Copy to the PC (F5)**: small new files stream over the open connection. Large files (over 64 MB) and files that
   already exist locally go through **rsync** (only the changed parts move, and an interrupted copy continues). If the
   server refuses rsync (Synology outside the shared folders), the copy falls back to ssh.
+- **Never freezes Total Commander for long**: a wait over half a second shows Total Commander's progress dialog
+  with Cancel (as Secure FTP does while connecting). Connecting gives up after 5 s, a silent server after 20 s, and a
+  host that just failed answers at once with its error for the next 30 s.
+- **Connection log**: like Secure FTP, the FTP bar above the panels shows each command the plugin runs (`find`,
+  `du`/`gdu`, `rsync`, `head`) with its result and duration; Disconnect closes the host's ssh connection.
 - Errors show as an entry named `! <message>` in the folder.
 - Works with any server that has a POSIX shell: GNU find (Linux, Synology) or busybox/toybox (Android, routers).
 
@@ -34,6 +39,7 @@ In `fsplugin.ini` (next to `wincmd.ini`), section `[rsyncfs]`:
 | Key | Default | Meaning |
 |---|---|---|
 | `SizeMaxAgeMinutes` | 15 | after this, a folder size is shown and measured again in the background |
+| `TimeoutSeconds` | 20 | a command that sends nothing for this long gives up the connection |
 
 Environment: `RSYNCFS_RSYNC`, `RSYNCFS_SSH` point to other rsync/ssh binaries (keep them a matching MSYS2 pair).
 

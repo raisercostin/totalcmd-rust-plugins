@@ -56,7 +56,7 @@ impl Entry {
         Entry { name: name.into(), dir: true, size: 0, mtime_ns: 0 }
     }
     pub fn message(text: &str) -> Self {
-        Entry { name: paths::to_win_name(&format!("! {text} (rsyncfs {})", full_version())), dir: false, size: 0, mtime_ns: 0 }
+        Entry { name: paths::to_win_name(&format!("! {text} (rsyncfs {VERSION})")), dir: false, size: 0, mtime_ns: 0 }
     }
 }
 
@@ -87,6 +87,103 @@ mod log {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
             let _ = writeln!(f, "{} {label} {msg}", crate::now_unix());
         }
+    }
+
+    /// A line about one host: in the log file and in Total Commander's connection log for that host.
+    pub fn host(host: &str, label: &str, msg: &str) {
+        line(label, &format!("{host}: {msg}"));
+        if label == "fail>" { crate::tclog::error(host, msg) } else { crate::tclog::details(host, &format!("{label} {msg}")) }
+    }
+}
+
+/// While Total Commander waits for the plugin (listing a folder, connecting), a wait longer than half a second
+/// shows its progress dialog with Cancel, as Secure FTP does when it connects. Only on the thread Total Commander
+/// called from; background size runs never show it.
+mod waiting {
+    use std::cell::RefCell;
+    use std::ffi::c_int;
+    use std::time::Duration;
+
+    pub type ProgressProcW = extern "system" fn(c_int, *const u16, *const u16, c_int) -> c_int;
+
+    thread_local! {
+        static DIALOG: RefCell<Option<(c_int, ProgressProcW, String)>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `f` with the progress dialog available, titled `what`.
+    pub fn with<T>(nr: c_int, proc_: Option<ProgressProcW>, what: String, f: impl FnOnce() -> T) -> T {
+        let Some(p) = proc_ else { return f() };
+        DIALOG.with(|d| *d.borrow_mut() = Some((nr, p, what)));
+        let r = f();
+        DIALOG.with(|d| *d.borrow_mut() = None);
+        r
+    }
+
+    /// Still waiting for `host`; false when the user pressed Cancel.
+    pub fn tick(host: &str, waited: Duration, limit: Duration) -> bool {
+        if waited < Duration::from_millis(500) {
+            return true;
+        }
+        let Some((nr, p, what)) = DIALOG.with(|d| d.borrow().clone()) else { return true };
+        let from: Vec<u16> = format!("{what} ({host})").encode_utf16().chain(Some(0)).collect();
+        let to: Vec<u16> = format!("waiting {} s of {} s", waited.as_secs(), limit.as_secs()).encode_utf16().chain(Some(0)).collect();
+        let percent = (waited.as_millis() * 100 / limit.as_millis().max(1)).min(99) as c_int;
+        p(nr, from.as_ptr(), to.as_ptr(), percent) == 0
+    }
+}
+
+/// Total Commander's connection log (the panel Secure FTP and FTP show): each host is a connection, and the
+/// commands run for it, with their results, show there as they happen.
+mod tclog {
+    use std::ffi::c_int;
+    use std::sync::Mutex;
+
+    pub type LogProcW = extern "system" fn(c_int, c_int, *const u16);
+    pub static PROC: Mutex<Option<(c_int, LogProcW)>> = Mutex::new(None);
+    static CONNECTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    // fsplugin.h MSGTYPE_*
+    const CONNECT: c_int = 1;
+    const DISCONNECT: c_int = 2;
+    const DETAILS: c_int = 3;
+    const IMPORTANT_ERROR: c_int = 6;
+
+    fn send(kind: c_int, text: &str) {
+        // the callback is copied out: no lock is held while Total Commander runs it
+        let p = *PROC.lock().unwrap();
+        if let Some((nr, f)) = p {
+            let w: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+            f(nr, kind, w.as_ptr());
+        }
+    }
+
+    /// `CONNECT \host`: Total Commander opens the log panel for the host's folder, with a Disconnect button.
+    pub fn connect(host: &str) {
+        {
+            let mut c = CONNECTED.lock().unwrap();
+            if c.iter().any(|h| h == host) {
+                return;
+            }
+            c.push(host.to_string());
+        }
+        send(CONNECT, &format!("CONNECT \\{host}"));
+    }
+
+    pub fn details(host: &str, text: &str) {
+        if CONNECTED.lock().unwrap().iter().any(|h| h == host) {
+            send(DETAILS, text);
+        }
+    }
+
+    pub fn error(host: &str, text: &str) {
+        if CONNECTED.lock().unwrap().iter().any(|h| h == host) {
+            send(IMPORTANT_ERROR, text);
+        }
+    }
+
+    pub fn disconnect(host: &str) {
+        CONNECTED.lock().unwrap().retain(|h| h != host);
+        send(DISCONNECT, &format!("DISCONNECT \\{host}"));
     }
 }
 
@@ -276,7 +373,7 @@ mod tools {
     }
 
     pub const SSH_OPTIONS: [&str; 11] = [
-        "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o",
+        "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o",
         "LogLevel=ERROR",
     ];
 
@@ -298,17 +395,24 @@ mod session {
     use crate::tools;
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+    use std::process::{Child, ChildStdin, Stdio};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     pub struct Session {
+        host: String,
         child: Child,
         stdin: ChildStdin,
-        out: ChildStdout,
+        /// stdout, read by its own thread: a server that stops answering can't block Total Commander for long.
+        out: Receiver<Vec<u8>>,
+        idle: Duration,
         pending: Vec<u8>,
         err: Arc<Mutex<Vec<String>>>,
         nonce: String,
         pub dead: bool,
+        /// Gave up waiting: don't try again at once (that would freeze Total Commander a second time).
+        pub timed_out: bool,
         /// GNU find with -printf.
         pub printf: bool,
         /// Where rsync is on the server, when it is.
@@ -347,15 +451,39 @@ mod session {
             let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) as u64;
             let nonce = format!("rsyncfs{:016x}", seed ^ ((std::process::id() as u64) << 32));
             let stdin = child.stdin.take().unwrap();
-            let out = child.stdout.take().unwrap();
-            let mut s = Session { child, stdin, out, pending: Vec::new(), err, nonce, dead: false, printf: false, rsync: None };
+            let mut stdout = child.stdout.take().unwrap();
+            let (tx, out) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut chunk = vec![0u8; 256 * 1024];
+                while let Ok(n) = stdout.read(&mut chunk) {
+                    if n == 0 || tx.send(chunk[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            });
+            let idle = Duration::from_secs(crate::config::timeout_secs());
+            let mut s = Session {
+                host: host.to_string(),
+                child,
+                stdin,
+                out,
+                idle,
+                pending: Vec::new(),
+                err,
+                nonce,
+                dead: false,
+                timed_out: false,
+                printf: false,
+                rsync: None,
+            };
             let (caps, _) = s.run("find / -maxdepth 0 -printf 'printf\\n' 2>/dev/null; command -v rsync 2>/dev/null || true")?;
             let caps = String::from_utf8_lossy(&caps).into_owned();
             s.printf = caps.lines().any(|l| l == "printf");
             s.rsync = caps.lines().find(|l| l.starts_with('/') && l.ends_with("rsync")).map(str::to_string);
-            crate::log::line(
+            crate::log::host(
+                host,
                 "info>",
-                &format!("connected {host} in {:.2}s (find -printf: {}, rsync: {})", started.elapsed().as_secs_f64(), s.printf, s.rsync.as_deref().unwrap_or("-")),
+                &format!("connected in {:.2}s with {} (find -printf: {}, rsync on the server: {})", started.elapsed().as_secs_f64(), tools::ssh_exe().display(), s.printf, s.rsync.as_deref().unwrap_or("-")),
             );
             Ok(s)
         }
@@ -367,7 +495,12 @@ mod session {
 
         fn broken(&mut self, what: &str) -> String {
             self.dead = true;
-            let e = self.last_error();
+            let mut e = self.last_error();
+            if e.is_empty() {
+                // stderr comes through its own pipe: give it a moment to arrive
+                std::thread::sleep(Duration::from_millis(200));
+                e = self.last_error();
+            }
             if e.is_empty() { format!("ssh connection closed ({what})") } else { e }
         }
 
@@ -382,14 +515,34 @@ mod session {
 
         /// Reads more output into `pending`; false at the end of the stream.
         fn fill(&mut self) -> Result<(), String> {
-            let mut chunk = vec![0u8; 256 * 1024];
-            match self.out.read(&mut chunk) {
-                Ok(0) => Err(self.broken("end of output")),
-                Ok(n) => {
-                    self.pending.extend_from_slice(&chunk[..n]);
+            let waited = Instant::now();
+            let step = Duration::from_millis(250);
+            let received = loop {
+                let left = self.idle.saturating_sub(waited.elapsed());
+                match self.out.recv_timeout(left.min(step)) {
+                    Err(RecvTimeoutError::Timeout) if !left.is_zero() => {
+                        if !crate::waiting::tick(&self.host, waited.elapsed(), self.idle) {
+                            self.dead = true;
+                            self.timed_out = true; // cancelled by the user: same as a timeout, no retry at once
+                            let _ = self.child.kill();
+                            return Err(format!("cancelled while waiting for {}", self.host));
+                        }
+                    }
+                    other => break other,
+                }
+            };
+            match received {
+                Ok(chunk) => {
+                    self.pending.extend_from_slice(&chunk);
                     Ok(())
                 }
-                Err(e) => Err(self.broken(&e.to_string())),
+                Err(RecvTimeoutError::Timeout) => {
+                    self.dead = true;
+                    self.timed_out = true;
+                    let _ = self.child.kill();
+                    Err(format!("no answer from {} for {} s (TimeoutSeconds in [rsyncfs] of fsplugin.ini)", self.host, self.idle.as_secs()))
+                }
+                Err(RecvTimeoutError::Disconnected) => Err(self.broken("end of output")),
             }
         }
 
@@ -460,17 +613,43 @@ mod session {
     }
 
     static SESSIONS: Mutex<Option<HashMap<String, Arc<Mutex<Session>>>>> = Mutex::new(None);
+    /// Hosts that failed lately: their error comes back at once instead of another wait.
+    static FAILED: Mutex<Vec<(String, Instant, String)>> = Mutex::new(Vec::new());
+    const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+    fn recent_failure(host: &str) -> Option<String> {
+        let mut f = FAILED.lock().unwrap();
+        f.retain(|(_, at, _)| at.elapsed() < RETRY_AFTER);
+        f.iter().find(|(h, _, _)| h == host).map(|(_, at, e)| format!("{e} (tries again in {} s)", (RETRY_AFTER - at.elapsed()).as_secs().max(1)))
+    }
+
+    fn failed(host: &str, e: &str) {
+        let mut f = FAILED.lock().unwrap();
+        f.retain(|(h, _, _)| h != host);
+        f.push((host.to_string(), Instant::now(), e.to_string()));
+    }
 
     fn get(host: &str) -> Result<Arc<Mutex<Session>>, String> {
         if let Some(s) = SESSIONS.lock().unwrap().get_or_insert_with(HashMap::new).get(host) {
             return Ok(s.clone());
         }
+        if let Some(e) = recent_failure(host) {
+            return Err(e);
+        }
         // connect without holding the map: other hosts stay usable meanwhile
-        let s = Arc::new(Mutex::new(Session::open(host)?));
+        crate::tclog::connect(host);
+        let s = match Session::open(host) {
+            Ok(s) => Arc::new(Mutex::new(s)),
+            Err(e) => {
+                crate::log::host(host, "fail>", &format!("cannot connect: {e}"));
+                failed(host, &e);
+                return Err(e);
+            }
+        };
         Ok(SESSIONS.lock().unwrap().get_or_insert_with(HashMap::new).entry(host.to_string()).or_insert(s).clone())
     }
 
-    fn forget(host: &str) {
+    pub fn forget(host: &str) {
         SESSIONS.lock().unwrap().get_or_insert_with(HashMap::new).remove(host);
     }
 
@@ -481,10 +660,15 @@ mod session {
             let mut g = s.lock().unwrap();
             let r = f(&mut g);
             if g.dead {
+                let timed_out = g.timed_out;
                 drop(g);
                 forget(host);
+                if let (true, Err(e)) = (timed_out, &r) {
+                    failed(host, e);
+                    return r;
+                }
                 if r.is_err() && attempt == 0 {
-                    crate::log::line("warn>", &format!("{host}: connection lost, reconnecting"));
+                    crate::log::host(host, "warn>", "connection lost, reconnecting");
                     continue;
                 }
             }
@@ -549,7 +733,9 @@ mod remote {
     fn fetch(host: &str, root: &str, one_level: bool) -> Result<Vec<(String, Entry)>, String> {
         let started = std::time::Instant::now();
         let r = session::with(host, |s| {
-            let (out, code) = s.run(&find_script(s.printf, root, one_level))?;
+            let script = find_script(s.printf, root, one_level);
+            crate::log::host(host, "call>", &script);
+            let (out, code) = s.run(&script)?;
             let recs = parse_records(&out, root);
             if recs.is_empty() && code != 0 {
                 let mut e = s.last_error();
@@ -564,8 +750,8 @@ mod remote {
         });
         let what = if one_level { "list" } else { "tree" };
         match &r {
-            Ok(v) => crate::log::line("info>", &format!("{what} {host}:{root} {} entries {:.2}s", v.len(), started.elapsed().as_secs_f64())),
-            Err(e) => crate::log::line("fail>", &format!("{what} {host}:{root}: {e}")),
+            Ok(v) => crate::log::host(host, "info>", &format!("{what} {root}: {} entries in {:.2}s", v.len(), started.elapsed().as_secs_f64())),
+            Err(e) => crate::log::host(host, "fail>", &format!("{what} {root}: {e}")),
         }
         r
     }
@@ -803,7 +989,7 @@ mod sizes {
 
     fn job(host: &str, dir: &str) {
         let started = std::time::Instant::now();
-        crate::log::line("call>", &format!("sizes {host}:{dir}"));
+        crate::log::host(host, "call>", &format!("in the background: {}", script(dir)));
         let out = crate::tools::ssh(host).arg(format!("sh -c {}", q(&script(dir)))).stdin(std::process::Stdio::null()).output();
         let result = out.map_err(|e| e.to_string()).and_then(|o| parse(&String::from_utf8_lossy(&o.stdout)));
         match result {
@@ -818,9 +1004,9 @@ mod sizes {
                     }
                     save(host, m);
                 });
-                crate::log::line("info>", &format!("sizes {host}:{dir} {n} folders {:.2}s", started.elapsed().as_secs_f64()));
+                crate::log::host(host, "info>", &format!("sizes under {dir}: {n} folders in {:.2}s", started.elapsed().as_secs_f64()));
             }
-            Err(e) => crate::log::line("fail>", &format!("sizes {host}:{dir}: {e}")),
+            Err(e) => crate::log::host(host, "fail>", &format!("sizes under {dir}: {e}")),
         }
     }
 
@@ -959,6 +1145,11 @@ mod config {
         get("SizeMaxAgeMinutes").and_then(|v| v.parse::<u64>().ok()).unwrap_or(15) * 60
     }
 
+    /// How long a command may stay silent before the connection is given up (default 20 s).
+    pub fn timeout_secs() -> u64 {
+        get("TimeoutSeconds").and_then(|v| v.parse::<u64>().ok()).filter(|&v| v > 0).unwrap_or(20)
+    }
+
     #[cfg(test)]
     mod tests {
         #[test]
@@ -1011,7 +1202,7 @@ mod copy {
             match by_rsync(&rsync.unwrap(), host, remote, local, remote_rsync.as_deref(), progress) {
                 // e.g. Synology refuses rsync reads outside the shared folders ("module is write only")
                 End::Failed(e) => {
-                    crate::log::line("warn>", &format!("rsync {host}:{remote}: {e}; copying over ssh instead"));
+                    crate::log::host(host, "warn>", &format!("rsync {remote}: {e}; copying over ssh instead"));
                     stream(host, remote, local, mtime_ns, progress)
                 }
                 end => end,
@@ -1020,15 +1211,16 @@ mod copy {
             stream(host, remote, local, mtime_ns, progress)
         };
         match &end {
-            End::Done => crate::log::line("info>", &format!("copied {host}:{remote} ({}) {:.2}s", crate::sizes::human(size), started.elapsed().as_secs_f64())),
-            End::Aborted => crate::log::line("info>", &format!("copy aborted {host}:{remote}")),
-            End::Failed(e) => crate::log::line("fail>", &format!("copy {host}:{remote}: {e}")),
+            End::Done => crate::log::host(host, "info>", &format!("copied {remote} ({}) in {:.2}s", crate::sizes::human(size), started.elapsed().as_secs_f64())),
+            End::Aborted => crate::log::host(host, "info>", &format!("copy aborted {remote}")),
+            End::Failed(e) => crate::log::host(host, "fail>", &format!("copy {remote}: {e}")),
         }
         end
     }
 
     fn stream(host: &str, remote: &str, local: &Path, mtime_ns: u64, progress: &mut dyn FnMut(u64) -> bool) -> End {
         let Ok(mut file) = std::fs::File::create(local) else { return End::Failed(format!("cannot create {}", local.display())) };
+        crate::log::host(host, "call>", &format!("head -c <size> {} (over the open connection)", paths::q(remote)));
         let r = session::with(host, |s| {
             s.cat(remote, &mut file, &mut |done, total| progress(if total == 0 { 100 } else { done * 100 / total }))
         });
@@ -1059,7 +1251,7 @@ mod copy {
             c.arg(format!("--rsync-path={p}"));
         }
         c.arg(format!("{host}:{remote}")).arg(paths::to_msys(&local.display().to_string()));
-        crate::log::line("call>", &format!("{} -s -t --partial --progress {host}:{remote} {}", exe.display(), local.display()));
+        crate::log::host(host, "call>", &format!("rsync -s -t --partial --progress {host}:{remote} {}", paths::to_msys(&local.display().to_string())));
         let mut child = match c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
             Ok(ch) => ch,
             Err(e) => return End::Failed(format!("cannot start {}: {e}", exe.display())),
@@ -1138,7 +1330,7 @@ mod wfx {
     use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, FILETIME, SetLastError};
     use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, WIN32_FIND_DATAA, WIN32_FIND_DATAW};
 
-    type ProgressProcW = extern "system" fn(c_int, *const u16, *const u16, c_int) -> c_int;
+    use crate::waiting::ProgressProcW;
     static PLUGIN: Mutex<(c_int, Option<ProgressProcW>)> = Mutex::new((0, None));
 
     /// The last listing of each folder: the Size column and copies read file sizes and times from it.
@@ -1229,7 +1421,10 @@ mod wfx {
                 Err(e) => vec![Entry::message(&e)],
             };
         };
-        let result = prefetch::list(&host, &dir).unwrap_or_else(|| remote::list(&host, &dir));
+        let (nr, progress) = *PLUGIN.lock().unwrap();
+        let result = crate::waiting::with(nr, progress, format!("Listing {dir}"), || {
+            prefetch::list(&host, &dir).unwrap_or_else(|| remote::list(&host, &dir))
+        });
         match result {
             Ok(list) => {
                 remember(&host, &dir, &list);
@@ -1267,9 +1462,29 @@ mod wfx {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "system" fn FsInitW(plugin_nr: c_int, progress: Option<ProgressProcW>, _log: *const c_void, _request: *const c_void) -> c_int {
+    pub extern "system" fn FsInitW(plugin_nr: c_int, progress: Option<ProgressProcW>, log: Option<crate::tclog::LogProcW>, _request: *const c_void) -> c_int {
         *PLUGIN.lock().unwrap() = (plugin_nr, progress);
+        *crate::tclog::PROC.lock().unwrap() = log.map(|l| (plugin_nr, l));
         0
+    }
+
+    fn disconnect(root: &str) -> bool {
+        let Some((host, _)) = paths::split(root) else { return false };
+        crate::session::forget(&host);
+        crate::log::line("info>", &format!("{host}: disconnected"));
+        crate::tclog::disconnect(&host);
+        true
+    }
+
+    /// The Disconnect button of Total Commander's connection bar: closes the host's ssh connection.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsDisconnectW(root: *const u16) -> c_int {
+        catch_unwind(|| disconnect(&wide_str(root))).unwrap_or(false) as c_int
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsDisconnect(root: *const c_char) -> c_int {
+        catch_unwind(|| disconnect(&ansi_str(root))).unwrap_or(false) as c_int
     }
 
     #[unsafe(no_mangle)]
@@ -1547,7 +1762,7 @@ mod wfx {
         if may_delay {
             return Value::Delayed; // Total Commander asks again from a background thread
         }
-        crate::log::line("info>", &format!("Size column waits for {host}:{job}"));
+        crate::log::line("dbug>", &format!("Size column waits for {host}:{job}"));
         if !sizes::wait(&host, &job) {
             return Value::Empty;
         }
@@ -1753,6 +1968,36 @@ mod live {
         let s = sizes::lookup(&h, "/etc").expect("size of /etc");
         println!("/etc = {} ({} bytes)", sizes::human(s.bytes), s.bytes);
         assert!(s.bytes > 0);
+    }
+
+    /// An address nobody answers (packets vanish): the connect timeout ends the wait, the next try fails at once.
+    #[test]
+    #[ignore]
+    fn an_unreachable_host_costs_one_short_wait() {
+        let h = "root@10.255.255.1";
+        let t = std::time::Instant::now();
+        let first = wfx::entries(&format!("\\{h}"));
+        let first_wait = t.elapsed();
+        println!("first: {:?} after {:.1}s", first[0].name, first_wait.as_secs_f64());
+        assert!(first[0].name.starts_with("! ") && first_wait.as_secs() < 12);
+        let t = std::time::Instant::now();
+        let again = wfx::entries(&format!("\\{h}\\etc"));
+        println!("again: {:?} after {:.3}s", again[0].name, t.elapsed().as_secs_f64());
+        assert!(again[0].name.contains("tries again in") && t.elapsed().as_millis() < 200);
+    }
+
+    /// Cancel in Total Commander's progress dialog ends a wait at once.
+    #[test]
+    #[ignore]
+    fn cancel_in_the_progress_dialog_stops_waiting() {
+        extern "system" fn cancel(_: std::ffi::c_int, _: *const u16, _: *const u16, _: std::ffi::c_int) -> std::ffi::c_int {
+            1
+        }
+        let h = "root@10.255.255.2";
+        let t = std::time::Instant::now();
+        let r = crate::waiting::with(0, Some(cancel), "Listing /".into(), || wfx::entries(&format!("\\{h}")));
+        println!("{:?} after {:.2}s", r[0].name, t.elapsed().as_secs_f64());
+        assert!(t.elapsed().as_secs_f64() < 2.0 && r[0].name.starts_with("! "));
     }
 
     /// A folder with files the user may read by rsync too (Synology: a home or shared folder, not /etc).
