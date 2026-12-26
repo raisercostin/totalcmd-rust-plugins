@@ -6,7 +6,11 @@ manager builds them on your PC with rbang and hands the zip to Total Commander's
 
 - **Available**: every plugin of every bucket, with its type (`.wfx`, `.wdx`, `.wlx`, `.wcx`), version, the version
   you have installed, and what it does. Each plugin is a folder holding:
-  - `[Build with rbang and install]`: **Enter** builds the plugin on your PC (`rbang build`, in Total Commander's
+  - `[x] Installed 0.1.0 - Enter to uninstall` when Total Commander has it: **Enter** opens Total Commander's
+    Plugins settings; there **Configure** next to the plugin type, choose it, **Remove** (Total Commander keeps its
+    plugin list in memory while it runs, so ownplugins does not edit `wincmd.ini` itself). Next to it
+    `[Rebuild with rbang and update]` builds it again and Total Commander asks to update it.
+  - `[ ] Build with rbang and install` when it does not: **Enter** builds the plugin on your PC (`rbang build`, in Total Commander's
     progress dialog with Cancel; the first build of a plugin takes a few minutes, later ones seconds). Total
     Commander then opens the built zip and asks whether to install or update it, as when you press Enter on a plugin
     zip. **F3** explains these steps and shows the readme.

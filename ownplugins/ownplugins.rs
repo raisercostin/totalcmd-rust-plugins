@@ -41,7 +41,12 @@ pub const BUCKETS: &str = "Buckets";
 pub const ADD_BUCKET: &str = "[Add bucket...]";
 pub const UPDATE_BUCKETS: &str = "[Update buckets]";
 /// Inside `Available\<plugin>`: the entry whose Enter builds and installs it.
-pub const BUILD: &str = "[Build with rbang and install]";
+pub const BUILD: &str = "[ ] Build with rbang and install";
+/// Inside `Available\<plugin>` when Total Commander has it: rebuild and update; `[x] Installed ...` uninstalls.
+pub const REBUILD: &str = "[Rebuild with rbang and update]";
+pub const INSTALLED_MARK: &str = "[x] ";
+/// Total Commander's internal command "Conf: Plugins" (TOTALCMD.INC), sent as WM_USER+51.
+pub const CM_PLUGINS_CONFIG: usize = 484;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -479,7 +484,7 @@ mod installed {
 
 /// The folders: listings, and what Enter / F3 / F8 do in them.
 mod view {
-    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, Entry, INSTALLED, UPDATE_BUCKETS, bucket, config, installed};
+    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, Entry, INSTALLED, INSTALLED_MARK, REBUILD, UPDATE_BUCKETS, bucket, config, installed};
 
     /// `\Available\x.wfx` → ["Available", "x.wfx"].
     pub fn parts(path: &str) -> Vec<String> {
@@ -555,16 +560,37 @@ mod view {
         std::iter::once(pl.script.clone()).chain(readme(pl)).collect()
     }
 
-    /// `Available\x.wfx`: what Enter will do (build, then install), the source and the readme.
+    /// The version Total Commander has of a plugin ("" when its folder has no pluginst.inf), None when not installed.
+    pub fn installed_version(name: &str) -> Option<String> {
+        let have = installed::list().ok()?;
+        have.iter().find(|i| i.name.eq_ignore_ascii_case(name)).map(installed::version)
+    }
+
+    /// `[x] Installed 0.1.0 - Enter to uninstall`.
+    pub fn uninstall_name(version: &str) -> String {
+        if version.is_empty() { format!("{INSTALLED_MARK}Installed - Enter to uninstall") } else { format!("{INSTALLED_MARK}Installed {version} - Enter to uninstall") }
+    }
+
+    /// The action entries of a plugin folder: `[ ]` build and install when Total Commander does not have it;
+    /// `[x]` uninstall and a rebuild-and-update when it does.
+    pub fn actions(name: &str, version: &str, installed: Option<&str>) -> Vec<Entry> {
+        let Some(have) = installed else {
+            let mut build = Entry::file(BUILD, &format!("Enter: builds {name}.rs on this PC with rbang (Rust), then Total Commander asks to install it. F3: details"));
+            build.version = version.into();
+            return vec![build];
+        };
+        let mut x = Entry::file(&uninstall_name(have), "Enter: opens Total Commander's Plugins settings: Configure, choose the plugin, Remove. F3: details");
+        x.version = version.into();
+        x.installed = if have.is_empty() { "yes".into() } else { have.into() };
+        let mut re = Entry::file(REBUILD, &format!("Enter: builds {name}.rs again with rbang, then Total Commander asks to update it"));
+        re.version = version.into();
+        vec![x, re]
+    }
+
+    /// `Available\x.wfx`: what Enter will do (build and install, or uninstall), the source and the readme.
     pub fn plugin_entries(name: &str) -> Vec<Entry> {
         let Some(pl) = plugin(name) else { return vec![Entry::message(&format!("{name} is not in the buckets any more"))] };
-        let mut build = Entry::file(BUILD, "");
-        build.version = pl.version.clone();
-        build.description = format!(
-            "Enter: builds {}.rs on this PC with rbang (Rust), then Total Commander asks to install it. F3: details",
-            pl.name
-        );
-        let mut out = vec![build];
+        let mut out = actions(&pl.name, &pl.version, installed_version(&pl.name).as_deref());
         for f in shown_files(&pl) {
             let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let what = if f == pl.script { "the source: the plugin is built from this script alone" } else { "how to use it" };
@@ -592,12 +618,22 @@ mod view {
     pub fn text_of(path: &str) -> Option<String> {
         let p = parts(path);
         match p.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-            [AVAILABLE, name, BUILD] => {
+            [AVAILABLE, name, x] if x.starts_with(INSTALLED_MARK) => {
                 let pl = plugin(name)?;
                 Some(format!(
-                    "{} {} ({}) from bucket {}\r\n{}\r\n\r\nEnter on \"{BUILD}\":\r\n\
+                    "{} is installed in Total Commander.\r\n\r\nEnter on \"{x}\" opens Total Commander's Plugins settings \
+                     (cm_PluginsConfig). There: Configure next to the plugin type ({}), choose {}, Remove.\r\n\
+                     Total Commander removes it from its list; the plugin's folder stays on disk.\r\n\r\n\
+                     ownplugins does not edit wincmd.ini itself: Total Commander keeps its plugin list in memory while it runs.\r\n",
+                    pl.name, pl.kind, pl.name
+                ))
+            }
+            [AVAILABLE, name, b] if *b == BUILD || *b == REBUILD => {
+                let pl = plugin(name)?;
+                Some(format!(
+                    "{} {} ({}) from bucket {}\r\n{}\r\n\r\nEnter on \"{b}\":\r\n\
                      1. rbang build {}\r\n   compiles the script on this PC (needs Rust and rbang; the first build of a plugin takes minutes, later ones seconds)\r\n\
-                     2. Total Commander opens the built {}.zip and asks whether to install it, as when you press Enter on a plugin zip\r\n\r\n\
+                     2. Total Commander opens the built {}.zip and asks whether to install (or update) it, as when you press Enter on a plugin zip\r\n\r\n\
                      Nothing is installed without that question. The source and the readme are next to this entry.\r\n\r\n\
                      ---- {} ----\r\n\r\n{}",
                     pl.name, pl.version, pl.kind, pl.bucket, pl.description, pl.script.display(), pl.name,
@@ -624,6 +660,16 @@ mod view {
         use super::*;
 
         #[test]
+        fn a_plugin_folder_offers_install_or_uninstall_and_update() {
+            let names = |v: Vec<Entry>| v.into_iter().map(|e| e.name).collect::<Vec<_>>();
+            assert_eq!(names(actions("x", "0.2.0", None)), ["[ ] Build with rbang and install"]);
+            assert_eq!(names(actions("x", "0.2.0", Some("0.1.0"))), ["[x] Installed 0.1.0 - Enter to uninstall", REBUILD]);
+            assert_eq!(names(actions("x", "0.2.0", Some(""))), ["[x] Installed - Enter to uninstall", REBUILD]);
+            assert_eq!(actions("x", "0.2.0", Some(""))[0].installed, "yes");
+            assert!(matches!(crate::wfx::execute("\\Available\\x.wfx\\[x] Installed 0.1.0 - Enter to uninstall", "open"), crate::wfx::Exec::TcCommand(484)));
+        }
+
+        #[test]
         fn paths_split_into_folder_and_name() {
             assert_eq!(parts("\\Available\\x.wfx"), ["Available", "x.wfx"]);
             assert!(parts("\\").is_empty());
@@ -633,7 +679,7 @@ mod view {
 }
 
 mod wfx {
-    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, Entry, INSTALLED, UPDATE_BUCKETS, bucket, config, view};
+    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, CM_PLUGINS_CONFIG, Entry, INSTALLED, INSTALLED_MARK, REBUILD, UPDATE_BUCKETS, bucket, config, view};
     use std::collections::HashMap;
     use std::ffi::{CStr, c_char, c_int, c_void};
     use std::panic::catch_unwind;
@@ -912,6 +958,8 @@ mod wfx {
         Open(String),
         /// Total Commander fetches the file (FsGetFileW) and opens it.
         Yourself,
+        /// One of Total Commander's internal commands (cm_..., TOTALCMD.INC).
+        TcCommand(usize),
         Error(String),
     }
 
@@ -937,7 +985,7 @@ mod wfx {
             return Exec::Nothing;
         }
         match p.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-            [AVAILABLE, name, BUILD] => {
+            [AVAILABLE, name, b] if *b == BUILD || *b == REBUILD => {
                 let Some(pl) = view::plugin(name) else { return Exec::Error(format!("{name} is not in the buckets any more")) };
                 match build(&pl, &mut progress()) {
                     Ok(zip) => Exec::Open(format!("{}\\", zip.display())),
@@ -945,6 +993,7 @@ mod wfx {
                     Err(e) => Exec::Error(e),
                 }
             }
+            [AVAILABLE, _, x] if x.starts_with(INSTALLED_MARK) => Exec::TcCommand(CM_PLUGINS_CONFIG),
             [AVAILABLE, _, _] => if view::local_file(path).is_some() { Exec::Yourself } else { Exec::Nothing },
             [INSTALLED, name] => {
                 let list = crate::installed::list().unwrap_or_default();
@@ -1048,6 +1097,16 @@ mod wfx {
         catch_unwind(|| match execute(&wide_str(remote), &wide_str(verb)) {
             Exec::Nothing => FS_EXEC_OK,
             Exec::Yourself => FS_EXEC_YOURSELF,
+            Exec::TcCommand(cm) => {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, PostMessageW, WM_USER};
+                crate::log::line("info>", &format!("asking Total Commander to run its command {cm}"));
+                // SAFETY: plain window messages; posted, so Total Commander runs it after this call returns.
+                unsafe {
+                    let tc = GetAncestor(main_win as _, GA_ROOT);
+                    PostMessageW(if tc.is_null() { main_win as _ } else { tc }, WM_USER + 51, cm, 0);
+                }
+                FS_EXEC_OK
+            }
             Exec::Open(path) => {
                 crate::log::line("info>", &format!("asking Total Commander to open {path}"));
                 open_in_tc(main_win, &path);
