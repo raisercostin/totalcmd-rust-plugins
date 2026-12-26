@@ -1,4 +1,4 @@
-# rsyncfs
+# ownrsyncssh
 
 Total Commander file-system plugin for your ssh hosts, with **fast folder sizes**. Shows up as `rsync ssh` in
 Network Neighborhood (`\\\`). It changes nothing on your servers until you allow deleting or renaming in
@@ -11,7 +11,7 @@ Network Neighborhood (`\\\`). It changes nothing on your servers until you allow
   than 15 minutes, a background run measures it again on the server with **gdu** if the server has it, else
   `du -b`, else `du -k`. One run covers every subfolder of the folder you are in. Values are kept between sessions.
 - **Space / F5 / search on folders**: Total Commander normally lists a folder tree one folder at a time (one round
-  trip each: that is why Secure FTP is slow). rsyncfs fetches the whole tree with one `find` and answers from
+  trip each: that is why Secure FTP is slow). ownrsyncssh fetches the whole tree with one `find` and answers from
   memory. On a Synology home with 245,000 folders and 1.6 million entries this takes 2m20s instead of 245,000 round
   trips.
 - **Copy to the PC (F5)**: small new files stream over the open connection. Large files (over 64 MB) and files that
@@ -36,16 +36,16 @@ Network Neighborhood (`\\\`). It changes nothing on your servers until you allow
 
 ## Install
 
-Open `rsyncfs.zip` in Total Commander (Enter on it) and accept; 64-bit Total Commander. Needs the MSYS2 rsync +
+Open `ownrsyncssh.zip` in Total Commander (Enter on it) and accept; 64-bit Total Commander. Needs the MSYS2 rsync +
 ssh bundle (`scoopix install main/rsync`, or scoop `rsync-msys2`).
 
 To see folder sizes: the plugin brings a default column view (Size, Date). If your panel uses another view, right
-click the column header and choose the plugin's view, or add the column `rsyncfs.Size`.
+click the column header and choose the plugin's view, or add the column `ownrsyncssh.Size`.
 
 ## Settings
 
 `_Settings` in the plugin root: Enter on a setting toggles it, Alt+Enter on `_Settings` opens the settings dialog,
-F3 shows them. They are saved in `fsplugin.ini` (next to `wincmd.ini`), section `[rsyncfs]`, and apply at once:
+F3 shows them. They are saved in `fsplugin.ini` (next to `wincmd.ini`), section `[ownrsyncssh]`, and apply at once:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -54,15 +54,15 @@ F3 shows them. They are saved in `fsplugin.ini` (next to `wincmd.ini`), section 
 | `SizeMaxAgeMinutes` | 15 | after this, a folder size is shown and measured again in the background |
 | `TimeoutSeconds` | 20 | a command that sends nothing for this long gives up the connection |
 
-Environment: `RSYNCFS_RSYNC`, `RSYNCFS_SSH` point to other rsync/ssh binaries (keep them a matching MSYS2 pair).
+Environment: `OWNRSYNCSSH_RSYNC`, `OWNRSYNCSSH_SSH` point to other rsync/ssh binaries (keep them a matching MSYS2 pair).
 
-Log: `%LOCALAPPDATA%\rsyncfs\rsyncfs.log` (connections, listings, size runs, copies, with durations). Measured
-sizes: `%LOCALAPPDATA%\rsyncfs\sizes\<host>.tsv`.
+Log: `%LOCALAPPDATA%\ownrsyncssh\ownrsyncssh.log` (connections, listings, size runs, copies, with durations). Measured
+sizes: `%LOCALAPPDATA%\ownrsyncssh\sizes\<host>.tsv`.
 
 ## Build and test
 
 ```bash
-rbang build rsyncfs.rs                         # rsyncfs.wfx64 and rsyncfs.zip
-rbang test rsyncfs.rs                          # unit tests
-rbang test rsyncfs.rs --ignored --nocapture    # live: RSYNCFS_TEST_HOST (default raisercostin3.synology.me), RSYNCFS_TEST_DIR
+rbang build ownrsyncssh.rs                         # ownrsyncssh.wfx64 and ownrsyncssh.zip
+rbang test ownrsyncssh.rs                          # unit tests
+rbang test ownrsyncssh.rs --ignored --nocapture    # live: OWNRSYNCSSH_TEST_HOST (default raisercostin3.synology.me), OWNRSYNCSSH_TEST_DIR
 ```

@@ -15,7 +15,7 @@
 //FILE pluginst.inf defaultdir=${NAME}
 //FILE pluginst.inf version=${VERSION}
 
-//! rsyncfs - Total Commander file-system plugin (WFX) for ssh hosts: the hosts of ~/.ssh/config, browsed over one
+//! ownrsyncssh - Total Commander file-system plugin (WFX) for ssh hosts: the hosts of ~/.ssh/config, browsed over one
 //! long-lived `ssh <host> sh` per host (your keys, agent, config and known_hosts, as plain ssh uses them).
 //!
 //! Folder sizes are fast:
@@ -31,9 +31,9 @@
 //! Changes only when allowed in _Settings: F8 moves to a `.recyclebin` (with a `source` symlink to where it was;
 //! inside a bin it deletes for good), F2/F6/F5/F7 rename, move, copy and create folders on the server.
 //!
-//!   rbang build rsyncfs.rs                         # rsyncfs.wfx64 and the install package rsyncfs.zip
-//!   rbang test rsyncfs.rs                          # unit tests
-//!   rbang test rsyncfs.rs --ignored --nocapture    # live: against RSYNCFS_TEST_HOST (default raisercostin3.synology.me)
+//!   rbang build ownrsyncssh.rs                         # ownrsyncssh.wfx64 and the install package ownrsyncssh.zip
+//!   rbang test ownrsyncssh.rs                          # unit tests
+//!   rbang test ownrsyncssh.rs --ignored --nocapture    # live: against OWNRSYNCSSH_TEST_HOST (default raisercostin3.synology.me)
 #![crate_type = "cdylib"]
 
 const VERSION: &str = "0.1.0";
@@ -59,7 +59,7 @@ impl Entry {
         Entry { name: name.into(), dir: true, size: 0, mtime_ns: 0 }
     }
     pub fn message(text: &str) -> Self {
-        Entry { name: paths::to_win_name(&format!("! {text} (rsyncfs {VERSION})")), dir: false, size: 0, mtime_ns: 0 }
+        Entry { name: paths::to_win_name(&format!("! {text} (ownrsyncssh {VERSION})")), dir: false, size: 0, mtime_ns: 0 }
     }
 }
 
@@ -67,13 +67,13 @@ fn now_unix() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// A line per useful action in %LOCALAPPDATA%\rsyncfs\rsyncfs.log (labels as in the user's tools: info> fail> call>).
+/// A line per useful action in %LOCALAPPDATA%\ownrsyncssh\ownrsyncssh.log (labels as in the user's tools: info> fail> call>).
 mod log {
     use std::io::Write;
     use std::path::PathBuf;
 
     pub fn dir() -> PathBuf {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("rsyncfs")
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("ownrsyncssh")
     }
 
     /// Size runs, copies and listings log from several threads: one line at a time.
@@ -83,9 +83,9 @@ mod log {
         let _one_at_a_time = WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let d = dir();
         let _ = std::fs::create_dir_all(&d);
-        let p = d.join("rsyncfs.log");
+        let p = d.join("ownrsyncssh.log");
         if std::fs::metadata(&p).is_ok_and(|m| m.len() > 2_000_000) {
-            let _ = std::fs::rename(&p, d.join("rsyncfs.log.1"));
+            let _ = std::fs::rename(&p, d.join("ownrsyncssh.log.1"));
         }
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
             let _ = writeln!(f, "{} {label} {msg}", crate::now_unix());
@@ -439,8 +439,8 @@ mod sshconfig {
     }
 }
 
-/// ssh and rsync: the MSYS2 pair (rsync must never drive Windows OpenSSH). Found through RSYNCFS_RSYNC /
-/// RSYNCFS_SSH, else the scoopix or scoop rsync bundle, else PATH.
+/// ssh and rsync: the MSYS2 pair (rsync must never drive Windows OpenSSH). Found through OWNRSYNCSSH_RSYNC /
+/// OWNRSYNCSSH_SSH, else the scoopix or scoop rsync bundle, else PATH.
 mod tools {
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
@@ -457,7 +457,7 @@ mod tools {
     }
 
     pub fn rsync_exe() -> Option<PathBuf> {
-        if let Some(p) = std::env::var_os("RSYNCFS_RSYNC") {
+        if let Some(p) = std::env::var_os("OWNRSYNCSSH_RSYNC") {
             return Some(PathBuf::from(p));
         }
         let scoop = std::env::var_os("SCOOP").map(PathBuf::from).unwrap_or_else(|| home().join("scoop"));
@@ -472,7 +472,7 @@ mod tools {
     }
 
     pub fn ssh_exe() -> PathBuf {
-        if let Some(p) = std::env::var_os("RSYNCFS_SSH") {
+        if let Some(p) = std::env::var_os("OWNRSYNCSSH_SSH") {
             return PathBuf::from(p);
         }
         rsync_exe()
@@ -569,7 +569,7 @@ mod session {
                 }
             });
             let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) as u64;
-            let nonce = format!("rsyncfs{:016x}", seed ^ ((std::process::id() as u64) << 32));
+            let nonce = format!("ownrsyncssh{:016x}", seed ^ ((std::process::id() as u64) << 32));
             let stdin = child.stdin.take().unwrap();
             let mut stdout = child.stdout.take().unwrap();
             let (tx, out) = std::sync::mpsc::channel();
@@ -660,7 +660,7 @@ mod session {
                     self.dead = true;
                     self.timed_out = true;
                     let _ = self.child.kill();
-                    Err(format!("no answer from {} for {} s (TimeoutSeconds in [rsyncfs] of fsplugin.ini)", self.host, self.idle.as_secs()))
+                    Err(format!("no answer from {} for {} s (TimeoutSeconds in [ownrsyncssh] of fsplugin.ini)", self.host, self.idle.as_secs()))
                 }
                 Err(RecvTimeoutError::Disconnected) => Err(self.broken("end of output")),
             }
@@ -931,7 +931,7 @@ mod remote {
     }
 }
 
-/// Folder sizes: kept per host in memory and in %LOCALAPPDATA%\rsyncfs\sizes\<host>.tsv; refreshed in the
+/// Folder sizes: kept per host in memory and in %LOCALAPPDATA%\ownrsyncssh\sizes\<host>.tsv; refreshed in the
 /// background by one gdu/du run per folder on the server (its own ssh connection, so browsing stays free).
 mod sizes {
     use crate::paths::{self, q};
@@ -1235,12 +1235,12 @@ mod prefetch {
     }
 }
 
-/// Plugin settings in Total Commander's fsplugin.ini, section [rsyncfs].
+/// Plugin settings in Total Commander's fsplugin.ini, section [ownrsyncssh].
 mod config {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
-    pub const SECTION: &str = "rsyncfs";
+    pub const SECTION: &str = "ownrsyncssh";
     pub static INI: Mutex<Option<PathBuf>> = Mutex::new(None);
 
     pub fn value(text: &str, section: &str, key: &str) -> Option<String> {
@@ -1303,7 +1303,7 @@ mod config {
     /// What to tell the user when `key` is off.
     pub fn how_to_allow(action: &str, key: &str) -> String {
         format!(
-            "{action} is turned off: rsyncfs changes nothing on your servers unless you allow it.\n\n\
+            "{action} is turned off: ownrsyncssh changes nothing on your servers unless you allow it.\n\n\
              To allow it, open _Settings in the plugin root (\\\\\\{}\\_Settings): Enter on a setting toggles it, \
              Alt+Enter on _Settings opens the settings dialog.\n\nOr add to {}:\n\n[{SECTION}]\n{key}=1\n\nThe change applies at once.",
             crate::ROOT_NAME,
@@ -1361,20 +1361,20 @@ mod config {
 
         #[test]
         fn values_come_from_their_section() {
-            let ini = "[x]\nSizeMaxAgeMinutes=1\n[rsyncfs]\nSizeMaxAgeMinutes = 60 ; an hour\n";
+            let ini = "[x]\nSizeMaxAgeMinutes=1\n[ownrsyncssh]\nSizeMaxAgeMinutes = 60 ; an hour\n";
             assert_eq!(super::value(ini, super::SECTION, "sizemaxageminutes").as_deref(), Some("60"));
             assert_eq!(super::value(ini, super::SECTION, "Other"), None);
         }
 
         #[test]
         fn flags_are_set_in_place() {
-            let ini = "[sftp]\r\nx=1\r\n\r\n[rsyncfs]\r\nAllowDelete=0\r\n\r\n[other]\r\ny=2\r\n";
+            let ini = "[sftp]\r\nx=1\r\n\r\n[ownrsyncssh]\r\nAllowDelete=0\r\n\r\n[other]\r\ny=2\r\n";
             let out = set_flag(ini, SECTION, DELETE, true);
-            assert_eq!(out, "[sftp]\r\nx=1\r\n\r\n[rsyncfs]\r\nAllowDelete=1\r\n\r\n[other]\r\ny=2\r\n");
+            assert_eq!(out, "[sftp]\r\nx=1\r\n\r\n[ownrsyncssh]\r\nAllowDelete=1\r\n\r\n[other]\r\ny=2\r\n");
             let out = set_flag(&out, SECTION, RENAME, true);
-            assert_eq!(out, "[sftp]\r\nx=1\r\n\r\n[rsyncfs]\r\nAllowDelete=1\r\nAllowRename=1\r\n\r\n[other]\r\ny=2\r\n");
-            assert_eq!(set_flag("", SECTION, RENAME, false), "[rsyncfs]\nAllowRename=0\n");
-            assert!(how_to_allow("Deleting", DELETE).contains("[rsyncfs]\nAllowDelete=1"));
+            assert_eq!(out, "[sftp]\r\nx=1\r\n\r\n[ownrsyncssh]\r\nAllowDelete=1\r\nAllowRename=1\r\n\r\n[other]\r\ny=2\r\n");
+            assert_eq!(set_flag("", SECTION, RENAME, false), "[ownrsyncssh]\nAllowRename=0\n");
+            assert!(how_to_allow("Deleting", DELETE).contains("[ownrsyncssh]\nAllowDelete=1"));
         }
     }
 }
@@ -1548,7 +1548,7 @@ mod settings {
 
     /// The text F3 shows for an entry in `_Settings`.
     pub fn describe() -> String {
-        let mut t = String::from("rsyncfs settings\r\n\r\n");
+        let mut t = String::from("ownrsyncssh settings\r\n\r\n");
         for (key, label) in LABELS {
             t.push_str(&format!("{}  ({key}={})\r\n", entry_name(label, config::allowed(key)), config::allowed(key) as u8));
         }
@@ -1674,7 +1674,7 @@ mod settings {
             Item { style: BS_DEFPUSHBUTTON | WS_TABSTOP, rect: (174, 98, 50, 14), id: IDOK, class: BUTTON, text: "OK" },
             Item { style: WS_TABSTOP, rect: (230, 98, 50, 14), id: IDCANCEL, class: BUTTON, text: "Cancel" },
         ];
-        let words = template("rsyncfs settings", (290, 120), &items);
+        let words = template("ownrsyncssh settings", (290, 120), &items);
         let module = crate::wfx::plugin_module().unwrap_or(std::ptr::null_mut());
         // SAFETY: `words` is a complete, DWORD-aligned dialog template that lives until the modal dialog returns.
         let result = unsafe { DialogBoxIndirectParamW(module, words.as_ptr().cast(), parent as _, Some(proc_), 0) };
@@ -2296,7 +2296,7 @@ mod wfx {
         // the callback is copied out: no lock is held while the dialog is open (TC may call the plugin meanwhile)
         let request = *REQUEST.lock().unwrap();
         if let Some(request) = request {
-            let title = wide_z("rsyncfs");
+            let title = wide_z("ownrsyncssh");
             let text = wide_z(text);
             // Total Commander reads (and may write) ReturnedText: a null pointer crashes it
             let mut returned = [0u16; 1024];
@@ -2402,7 +2402,7 @@ mod wfx {
         let Some((host, remote)) = paths::split(path) else { return false };
         let Some(item) = deleting::item(&host, &remote) else { return true };
         if crate::changes::depth(&item) < 2 {
-            show_message(&format!("rsyncfs does not delete top-level folders such as {item}."));
+            show_message(&format!("ownrsyncssh does not delete top-level folders such as {item}."));
             return false;
         }
         match crate::changes::delete(&host, &item) {
@@ -2451,7 +2451,7 @@ mod wfx {
             return FS_FILE_NOTSUPPORTED; // between two hosts: not (yet)
         }
         if crate::changes::depth(&from) < 2 {
-            show_message(&format!("rsyncfs does not move top-level folders such as {from}."));
+            show_message(&format!("ownrsyncssh does not move top-level folders such as {from}."));
             return FS_FILE_NOTSUPPORTED;
         }
         let script = crate::changes::rename_script(&from, &to, overwrite, !move_);
@@ -2777,13 +2777,13 @@ mod wfx {
     }
 }
 
-/// Against a real host: `rbang test rsyncfs.rs --ignored --nocapture`, host from RSYNCFS_TEST_HOST.
+/// Against a real host: `rbang test ownrsyncssh.rs --ignored --nocapture`, host from OWNRSYNCSSH_TEST_HOST.
 #[cfg(test)]
 mod live {
     use crate::{remote, sizes, wfx};
 
     fn host() -> String {
-        std::env::var("RSYNCFS_TEST_HOST").unwrap_or_else(|_| "raisercostin3.synology.me".into())
+        std::env::var("OWNRSYNCSSH_TEST_HOST").unwrap_or_else(|_| "raisercostin3.synology.me".into())
     }
 
     #[test]
@@ -2798,7 +2798,7 @@ mod live {
         let etc = remote::list(&h, "/etc").expect("list /etc");
         println!("/etc has {} entries in {:.2}s (same connection)", etc.len(), t.elapsed().as_secs_f64());
         assert!(etc.iter().any(|e| !e.dir && e.size > 0 && e.mtime_ns > 0));
-        let missing = wfx::entries(&format!("\\{h}\\no-such-folder-rsyncfs"));
+        let missing = wfx::entries(&format!("\\{h}\\no-such-folder-ownrsyncssh"));
         assert!(missing[0].name.starts_with("! "), "{:?}", missing[0].name);
     }
 
@@ -2857,7 +2857,7 @@ mod live {
 
     /// A folder with files the user may read by rsync too (Synology: a home or shared folder, not /etc).
     fn data_dir() -> String {
-        std::env::var("RSYNCFS_TEST_DIR").unwrap_or_else(|_| "/var/services/homes/raisercostin".into())
+        std::env::var("OWNRSYNCSSH_TEST_DIR").unwrap_or_else(|_| "/var/services/homes/raisercostin".into())
     }
 
     #[test]
@@ -2870,7 +2870,7 @@ mod live {
         let mut files: Vec<_> = list.iter().filter(|e| !e.dir && e.size > 0 && e.size < 10_000_000).cloned().collect();
         files.sort_by_key(|e| e.size);
         let f = files.first().expect("a small file in the data folder").clone();
-        let dir = std::env::temp_dir().join("rsyncfs-test");
+        let dir = std::env::temp_dir().join("ownrsyncssh-test");
         let _ = std::fs::create_dir_all(&dir);
         let local = dir.join(&f.name);
         let _ = std::fs::remove_file(&local);
@@ -2889,10 +2889,10 @@ mod live {
     fn delete_to_the_recycle_bin_rename_and_new_folder() {
         use crate::{changes, session};
         let h = host();
-        let ini = std::env::temp_dir().join(format!("rsyncfs-test-{}.ini", std::process::id()));
-        std::fs::write(&ini, "[rsyncfs]\nAllowDelete=1\nAllowRename=1\n").unwrap();
+        let ini = std::env::temp_dir().join(format!("ownrsyncssh-test-{}.ini", std::process::id()));
+        std::fs::write(&ini, "[ownrsyncssh]\nAllowDelete=1\nAllowRename=1\n").unwrap();
         *crate::config::INI.lock().unwrap() = Some(ini.clone());
-        let base = format!("{}/rsyncfs-test-{}", data_dir(), crate::now_unix());
+        let base = format!("{}/ownrsyncssh-test-{}", data_dir(), crate::now_unix());
         let tc = |p: &str| format!("\\{h}{}", p.replace('/', "\\"));
         let sh = |script: &str| session::with(&h, |s| s.run(script)).map(|(o, c)| (String::from_utf8_lossy(&o).trim().to_string(), c)).unwrap();
 
