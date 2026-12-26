@@ -29,7 +29,7 @@
 //!   rbang test ownplugins.rs --ignored --nocapture    # live: clones the default bucket, builds a plugin
 #![crate_type = "cdylib"]
 
-const VERSION: &str = "0.2.0";
+const VERSION: &str = "0.2.1";
 
 pub const ROOT_NAME: &str = "ownplugins";
 pub const DEFAULT_BUCKET: &str = "https://github.com/raisercostin/totalcmd-rust-plugins";
@@ -79,12 +79,22 @@ fn now_unix() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// %LOCALAPPDATA%\ownplugins: the log and the bucket clones.
+/// Where the log and the bucket clones live: with Total Commander, in the plugin's own folder
+/// (plugins\ownplugins, next to ownplugins.wfx64), so they go where Total Commander's settings go (scoop: its
+/// persist folder) and leave with the plugin folder. OWNPLUGINS_DATA overrides it; tests use
+/// %LOCALAPPDATA%\ownplugins-test (the test binary's folder is rbang's cache).
 fn data_dir() -> std::path::PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("ownplugins")
+    if let Some(d) = std::env::var_os("OWNPLUGINS_DATA") {
+        return d.into();
+    }
+    let local = || std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    if cfg!(test) {
+        return local().join("ownplugins-test");
+    }
+    wfx::own_dir().unwrap_or_else(|| local().join("ownplugins"))
 }
 
-/// A line per useful action in %LOCALAPPDATA%\ownplugins\ownplugins.log.
+/// A line per useful action in ownplugins.log, in data_dir.
 mod log {
     use std::io::Write;
 
@@ -262,7 +272,7 @@ mod run {
     }
 }
 
-/// Buckets: git repos with one plugin per top-level folder, cloned into %LOCALAPPDATA%\ownplugins\buckets.
+/// Buckets: git repos with one plugin per top-level folder, cloned into buckets\ in data_dir.
 mod bucket {
     use std::path::{Path, PathBuf};
 
@@ -1033,7 +1043,7 @@ mod wfx {
     }
 
     /// The folder this DLL was loaded from (Total Commander's plugins\ownplugins).
-    fn own_dir() -> Option<std::path::PathBuf> {
+    pub fn own_dir() -> Option<std::path::PathBuf> {
         use windows_sys::Win32::System::LibraryLoader::{
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
         };

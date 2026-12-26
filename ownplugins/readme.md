@@ -31,7 +31,8 @@ manager builds them on your PC with rbang and hands the zip to Total Commander's
   says `//FILE pluginst.inf type=...`, `//PACKAGE ${NAME}.zip` and `//DESCRIPTION ...` (as every plugin in this repo).
   Nothing else to maintain: no index file, no binaries to publish.
 - It changes nothing by itself: installing is Total Commander's own dialog, and the only files it writes are the
-  bucket clones in `%LOCALAPPDATA%\ownplugins\buckets` and the `Buckets=` line in `fsplugin.ini`.
+  bucket clones in `buckets\` of its own plugin folder (next to `ownplugins.wfx64`, so with Total Commander's
+  settings; `OWNPLUGINS_DATA` points elsewhere) and the `Buckets=` line in `fsplugin.ini`.
 
 ## Install
 
@@ -51,7 +52,7 @@ In `fsplugin.ini` (next to `wincmd.ini`), section `[ownplugins]`:
 
 Environment: `OWNPLUGINS_RBANG`, `OWNPLUGINS_GIT` point to `rbang.exe` / `git.exe` when they are not on PATH.
 
-Log: `%LOCALAPPDATA%\ownplugins\ownplugins.log` (every git and rbang command, its exit code and duration).
+Log: `ownplugins.log` in the plugin folder (every git and rbang command, its exit code and duration).
 
 ## Build and test
 
