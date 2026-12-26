@@ -1260,10 +1260,22 @@ mod config {
         None
     }
 
+    /// The ini text, read again at most once a second: the Size column asks for every cell of a big folder.
+    static TEXT: Mutex<Option<(std::time::Instant, String)>> = Mutex::new(None);
+
     fn get(key: &str) -> Option<String> {
-        let path = INI.lock().unwrap().clone()?;
-        let bytes = std::fs::read(path).ok()?;
-        value(&String::from_utf8_lossy(&bytes), SECTION, key)
+        let mut t = TEXT.lock().unwrap();
+        if !t.as_ref().is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_secs(1)) {
+            let path = INI.lock().unwrap().clone();
+            let text = path.and_then(|p| std::fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            *t = Some((std::time::Instant::now(), text));
+        }
+        value(&t.as_ref()?.1, SECTION, key)
+    }
+
+    /// Forgets the cached ini text (after saving a setting, and when the ini moves).
+    pub fn reload() {
+        *TEXT.lock().unwrap() = None;
     }
 
     /// How old a folder size may be before it is measured again (default 15 minutes).
@@ -1338,7 +1350,9 @@ mod config {
         let bytes = std::fs::read(&path).unwrap_or_default();
         let text: String = bytes.iter().map(|&b| b as char).collect();
         let out: Vec<u8> = set_flag(&text, SECTION, key, on).chars().map(|c| c as u32 as u8).collect();
-        std::fs::write(&path, out).map_err(|e| format!("cannot write {}: {e}", path.display()))
+        let r = std::fs::write(&path, out).map_err(|e| format!("cannot write {}: {e}", path.display()));
+        reload();
+        r
     }
 
     #[cfg(test)]
@@ -2064,6 +2078,7 @@ mod wfx {
             let ini = unsafe { CStr::from_ptr((*params).ini.as_ptr()) }.to_string_lossy().into_owned();
             if !ini.is_empty() {
                 *crate::config::INI.lock().unwrap() = Some(std::path::PathBuf::from(ini));
+                crate::config::reload();
             }
         });
     }
@@ -2540,6 +2555,7 @@ mod wfx {
 
     const FT_NOMOREFIELDS: c_int = 0;
     const FT_NUMERIC_64: c_int = 2;
+    const FT_NUMERIC_FLOATING: c_int = 3;
     const FT_STRING: c_int = 8;
     const FT_DATETIME: c_int = 10;
     const FT_STRINGW: c_int = 11;
@@ -2549,7 +2565,7 @@ mod wfx {
 
     /// (name, type, units)
     pub const FIELDS: [(&str, c_int, &str); 3] =
-        [("Size", FT_STRING, ""), ("Bytes", FT_NUMERIC_64, "bytes|KB|MB|GB"), ("Measured", FT_DATETIME, "")];
+        [("Size", FT_NUMERIC_FLOATING, ""), ("Bytes", FT_NUMERIC_64, "bytes|KB|MB|GB"), ("Measured", FT_DATETIME, "")];
 
     #[derive(Debug, PartialEq)]
     pub enum Value {
@@ -2594,6 +2610,18 @@ mod wfx {
         sizes::lookup(&host, &remote).map_or(Value::Empty, answer)
     }
 
+    /// A number Total Commander sorts by, shown as `text`: ft_numeric_floating takes a display string right after
+    /// the double (UTF-16 for the W function).
+    pub fn put_sortable(value: *mut c_void, maxlen: c_int, bytes: u64, text: &str, wide: bool) -> c_int {
+        if (maxlen as usize) < 8 + 4 {
+            return FT_FIELDEMPTY;
+        }
+        unsafe { std::ptr::write_unaligned(value as *mut f64, bytes as f64) };
+        let rest = unsafe { (value as *mut u8).add(8) } as *mut c_void;
+        put_text(rest, maxlen - 8, text, wide);
+        FT_NUMERIC_FLOATING
+    }
+
     fn put_text(value: *mut c_void, maxlen: c_int, text: &str, wide: bool) -> c_int {
         if wide {
             let w: Vec<u16> = text.encode_utf16().take((maxlen as usize / 2).saturating_sub(1)).chain(Some(0)).collect();
@@ -2614,7 +2642,7 @@ mod wfx {
         match size_value(path, field as usize, flags & CONTENT_DELAYIFSLOW != 0) {
             Value::Delayed => FT_DELAYED,
             Value::Empty => FT_FIELDEMPTY,
-            Value::Bytes(b) if field == 0 => put_text(value, maxlen, &sizes::human(b), wide),
+            Value::Bytes(b) if field == 0 => put_sortable(value, maxlen, b, &sizes::human(b), wide),
             Value::Bytes(b) => {
                 let v = b >> (10 * unit.clamp(0, 3));
                 unsafe { *(value as *mut i64) = v as i64 };
@@ -2730,8 +2758,9 @@ mod wfx {
             let wanted = wide_z("\\h\\d\\f");
             let mut buf = [0u16; 32];
             let t = FsContentGetValueW(wanted.as_ptr(), 0, 0, buf.as_mut_ptr().cast(), 64, 0);
-            assert_eq!(t, FT_STRINGW);
-            assert_eq!(wide_str(buf.as_ptr()), "42 B");
+            assert_eq!(t, FT_NUMERIC_FLOATING, "sorts by the number");
+            assert_eq!(unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const f64) }, 42.0);
+            assert_eq!(wide_str(buf[4..].as_ptr()), "42 B", "shown as text, right after the double");
             let mut n = 0i64;
             assert_eq!(FsContentGetValueW(wanted.as_ptr(), 1, 0, (&mut n as *mut i64).cast(), 8, 0), FT_NUMERIC_64);
             assert_eq!(n, 42);
