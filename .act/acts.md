@@ -1,10 +1,13 @@
 # Acts
 
 - [ ] `act01` rsync plugin: browse and copy with rsync (daemon rsync:// modules or over ssh), delta copies, from Total Commander #doing/actor01 #lease-start/1798224763 #lease-duration/PT1H #status/doing
+  - [ ] `act13` ownrsyncssh: gdu sizes count hard-linked files once, as du does #status/open
+  - [x] `act12` ownrsyncssh: no freezes, live command log, Total sorts by size, removing the plugin unloads cleanly #status/closed
+  - [x] `act11` ownrsyncssh: rename the plugin and its Network Neighborhood name to ownrsyncssh #status/closed
   - [x] `act09` rsyncfs: check in Total Commander that Space, the Size column and the default view behave as designed #status/closed
-  - [ ] `act08` rsyncfs: upload, mkdir, delete, rename behind _Settings permissions #status/open
-    - [ ] `act10` rsyncfs: delete to .recyclebin (source symlink), delete for good inside it, rename/move/mkdir #status/open
-  - [ ] `act07` rsyncfs: rsync:// daemon modules (no ssh shell): browse and sizes via rsync --list-only -r #status/open
+  - [ ] `act08` ownrsyncssh: upload, mkdir, delete, rename behind _Settings permissions #status/open
+    - [x] `act10` ownrsyncssh: delete to .recyclebin (source symlink), delete for good inside it, rename/move/mkdir #status/closed
+  - [ ] `act07` ownrsyncssh: rsync:// daemon modules (no ssh shell): browse and sizes via rsync --list-only -r #status/open
 - [ ] `act02` sqlite plugin for SQLite 3 databases (sms.db, Manifest.db, *.sqlitedb): lister with schema, tables and rows; maybe a file system view with tables as folders and rows as CSV #status/open
   - [ ] `act06` SQLiteFreeViewer right-click menu: column widths (to text, long to 50%/25%, fit window), copy, view record, table info, integrity check, reload table/database, filter, setup, about #status/open
   - [ ] `act05` SQLiteFreeViewer grid: table dropdown, query box, record view, info page, copy as TSV, search, status bar, rowid paging #status/open
@@ -45,10 +48,12 @@
 ### act07
 - 2026-12-25T21:09:24+02 #actor/actor01 created title="rsyncfs: rsync:// daemon modules (no ssh shell): browse and sizes via rsync --list-only -r"
 - 2026-12-25T21:09:24+02 #actor/actor01 moved parent="act01"
+- 2026-12-26T13:43:41+02 #actor/actor01 updated title="ownrsyncssh: rsync:// daemon modules (no ssh shell): browse and sizes via rsync --list-only -r"
 
 ### act08
 - 2026-12-25T21:09:25+02 #actor/actor01 created title="rsyncfs: upload, mkdir, delete, rename behind _Settings permissions"
 - 2026-12-25T21:09:25+02 #actor/actor01 moved parent="act01"
+- 2026-12-26T13:43:41+02 #actor/actor01 updated title="ownrsyncssh: upload, mkdir, delete, rename behind _Settings permissions"
 
 ### act09
 - 2026-12-25T21:09:25+02 #actor/actor01 created title="rsyncfs: check in Total Commander that Space, the Size column and the default view behave as designed"
@@ -58,6 +63,22 @@
 ### act10
 - 2026-12-26T12:36:46+02 #actor/actor01 created title="rsyncfs: delete to .recyclebin (source symlink), delete for good inside it, rename/move/mkdir"
 - 2026-12-26T12:36:46+02 #actor/actor01 moved parent="act08"
+- 2026-12-26T13:43:41+02 #actor/actor01 updated title="ownrsyncssh: delete to .recyclebin (source symlink), delete for good inside it, rename/move/mkdir"
+- 2026-12-26T13:43:42+02 #actor/actor01 closed reason="done in f2639f0: behind AllowDelete/AllowRename in _Settings; live test on the Synology recycles a file and a folder, checks the source symlink, deletes for good in the bin, renames, copies, mkdir"
+
+### act11
+- 2026-12-26T13:43:41+02 #actor/actor01 created title="ownrsyncssh: rename the plugin and its Network Neighborhood name to ownrsyncssh"
+- 2026-12-26T13:43:41+02 #actor/actor01 moved parent="act01"
+- 2026-12-26T13:43:42+02 #actor/actor01 closed reason="done: folder, files, ini section, log folder, env vars and FsGetDefRootName are ownrsyncssh (0357436, 405f739, 59d4be3)"
+
+### act12
+- 2026-12-26T13:43:41+02 #actor/actor01 created title="ownrsyncssh: no freezes, live command log, Total sorts by size, removing the plugin unloads cleanly"
+- 2026-12-26T13:43:41+02 #actor/actor01 moved parent="act01"
+- 2026-12-26T13:43:42+02 #actor/actor01 closed reason="done: main thread never waits for sizes, background log lines posted to a hidden window (b97cbd8, bb32df0), Total is ft_numeric_floating (0db09d6), clean shutdown on FsContentPluginUnloading with an extra self-reference as fallback (457aa5a); live tests pass"
+
+### act13
+- 2026-12-26T13:43:51+02 #actor/actor01 created title="ownrsyncssh: gdu sizes count hard-linked files once, as du does"
+- 2026-12-26T13:43:51+02 #actor/actor01 moved parent="act01"
 
 ## Graph
 
@@ -66,6 +87,9 @@
 | `contains` | `act01` | `act07` |
 | `contains` | `act01` | `act08` |
 | `contains` | `act01` | `act09` |
+| `contains` | `act01` | `act11` |
+| `contains` | `act01` | `act12` |
+| `contains` | `act01` | `act13` |
 | `contains` | `act02` | `act04` |
 | `contains` | `act02` | `act05` |
 | `contains` | `act02` | `act06` |
@@ -78,13 +102,19 @@ flowchart LR
   act04["act04 SQLiteFreeViewer: read-only lister with a current bundled SQLite; detects by header"]
   act05["act05 SQLiteFreeViewer grid: table dropdown, query box, record view, info page, copy as TSV, search, status bar, rowid paging"]
   act06["act06 SQLiteFreeViewer right-click menu: column widths (to text, long to 50%/25%, fit window), copy, view record, table info, integrity check, reload table/database, filter, setup, about"]
-  act07["act07 rsyncfs: rsync:// daemon modules (no ssh shell): browse and sizes via rsync --list-only -r"]
-  act08["act08 rsyncfs: upload, mkdir, delete, rename behind _Settings permissions"]
+  act07["act07 ownrsyncssh: rsync:// daemon modules (no ssh shell): browse and sizes via rsync --list-only -r"]
+  act08["act08 ownrsyncssh: upload, mkdir, delete, rename behind _Settings permissions"]
   act09["act09 rsyncfs: check in Total Commander that Space, the Size column and the default view behave as designed"]
-  act10["act10 rsyncfs: delete to .recyclebin (source symlink), delete for good inside it, rename/move/mkdir"]
+  act10["act10 ownrsyncssh: delete to .recyclebin (source symlink), delete for good inside it, rename/move/mkdir"]
+  act11["act11 ownrsyncssh: rename the plugin and its Network Neighborhood name to ownrsyncssh"]
+  act12["act12 ownrsyncssh: no freezes, live command log, Total sorts by size, removing the plugin unloads cleanly"]
+  act13["act13 ownrsyncssh: gdu sizes count hard-linked files once, as du does"]
   act01 -->|contains| act07
   act01 -->|contains| act08
   act01 -->|contains| act09
+  act01 -->|contains| act11
+  act01 -->|contains| act12
+  act01 -->|contains| act13
   act02 -->|contains| act04
   act02 -->|contains| act05
   act02 -->|contains| act06
