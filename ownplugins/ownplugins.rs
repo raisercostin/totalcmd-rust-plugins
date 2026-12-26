@@ -29,7 +29,7 @@
 //!   rbang test ownplugins.rs --ignored --nocapture    # live: clones the default bucket, builds a plugin
 #![crate_type = "cdylib"]
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.2.0";
 
 pub const ROOT_NAME: &str = "ownplugins";
 pub const DEFAULT_BUCKET: &str = "https://github.com/raisercostin/totalcmd-rust-plugins";
@@ -43,7 +43,9 @@ pub const UPDATE_BUCKETS: &str = "[Update buckets]";
 /// Inside `Available\<plugin>`: the entry whose Enter builds and installs it.
 pub const BUILD: &str = "[ ] Build with rbang and install";
 /// Inside `Available\<plugin>` when Total Commander has it: rebuild and update; `[x] Installed ...` uninstalls.
-pub const REBUILD: &str = "[Rebuild with rbang and update]";
+pub const REBUILD: &str = "[Rebuild with rbang and reinstall]";
+/// `[Update 0.1.0 to 0.2.0 with rbang]`: the bucket has a newer version than Total Commander.
+pub const UPDATE_MARK: &str = "[Update ";
 pub const INSTALLED_MARK: &str = "[x] ";
 /// Total Commander's internal command "Conf: Plugins" (TOTALCMD.INC), sent as WM_USER+51.
 pub const CM_PLUGINS_CONFIG: usize = 484;
@@ -484,7 +486,7 @@ mod installed {
 
 /// The folders: listings, and what Enter / F3 / F8 do in them.
 mod view {
-    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, Entry, INSTALLED, INSTALLED_MARK, REBUILD, UPDATE_BUCKETS, bucket, config, installed};
+    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, Entry, INSTALLED, INSTALLED_MARK, REBUILD, UPDATE_BUCKETS, UPDATE_MARK, bucket, config, installed};
 
     /// `\Available\x.wfx` → ["Available", "x.wfx"].
     pub fn parts(path: &str) -> Vec<String> {
@@ -502,10 +504,8 @@ mod view {
                 let mut e = Entry::folder(&format!("{}.{}", p.name, p.kind));
                 e.description = p.description.clone();
                 e.version = p.version.clone();
-                e.installed = have.iter().find(|i| i.name.eq_ignore_ascii_case(&p.name)).map(|i| {
-                    let v = installed::version(i);
-                    if v.is_empty() { "yes".to_string() } else { v }
-                }).unwrap_or_default();
+                e.installed = have.iter().find(|i| i.name.eq_ignore_ascii_case(&p.name))
+                    .map(|i| installed_column(&p.version, &installed::version(i))).unwrap_or_default();
                 e.mtime_ns = std::fs::metadata(&p.script).and_then(|m| m.modified()).ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
                 out.push((e, Some(p)));
@@ -555,9 +555,23 @@ mod view {
         ["readme.md", "README.md"].iter().map(|n| pl.script.with_file_name(n)).find(|p| p.is_file())
     }
 
-    /// The real files shown inside `Available\<plugin>`: the script and its readme.
+    /// Screenshots and recordings a bucket keeps for a plugin: images next to its script or in `screenshots/`.
+    pub const MEDIA: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
+    fn media(pl: &bucket::Plugin) -> Vec<std::path::PathBuf> {
+        let Some(dir) = pl.script.parent() else { return Vec::new() };
+        let mut out: Vec<std::path::PathBuf> = [dir.to_path_buf(), dir.join("screenshots")]
+            .iter()
+            .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()))
+            .filter(|p| p.is_file() && p.extension().is_some_and(|x| MEDIA.iter().any(|m| x.eq_ignore_ascii_case(m))))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// The real files shown inside `Available\<plugin>`: the script, its readme, its screenshots and recordings.
     fn shown_files(pl: &bucket::Plugin) -> Vec<std::path::PathBuf> {
-        std::iter::once(pl.script.clone()).chain(readme(pl)).collect()
+        std::iter::once(pl.script.clone()).chain(readme(pl)).chain(media(pl)).collect()
     }
 
     /// The version Total Commander has of a plugin ("" when its folder has no pluginst.inf), None when not installed.
@@ -582,9 +596,33 @@ mod view {
         let mut x = Entry::file(&uninstall_name(have), "Enter: opens Total Commander's Plugins settings: Configure, choose the plugin, Remove. F3: details");
         x.version = version.into();
         x.installed = if have.is_empty() { "yes".into() } else { have.into() };
-        let mut re = Entry::file(REBUILD, &format!("Enter: builds {name}.rs again with rbang, then Total Commander asks to update it"));
+        let mut re = if newer(version, have) {
+            Entry::file(&update_name(have, version), &format!("Enter: builds {name}.rs {version} with rbang, then Total Commander asks to update {have} to it"))
+        } else {
+            Entry::file(REBUILD, &format!("Enter: builds {name}.rs again with rbang (the bucket has the same version), then Total Commander asks to update it"))
+        };
         re.version = version.into();
         vec![x, re]
+    }
+
+    /// `[Update 0.1.0 to 0.2.0 with rbang]`.
+    pub fn update_name(have: &str, version: &str) -> String {
+        format!("{UPDATE_MARK}{have} to {version} with rbang]")
+    }
+
+    /// True when the bucket's `version` is above the installed `have` (numeric parts: 0.10.0 > 0.9.1).
+    pub fn newer(version: &str, have: &str) -> bool {
+        let nums = |v: &str| v.split(['.', '-', '+']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+        !have.is_empty() && nums(version) > nums(have)
+    }
+
+    /// The Installed column of `Available`: the version, with the update when the bucket has a newer one.
+    pub fn installed_column(version: &str, have: &str) -> String {
+        match (have.is_empty(), newer(version, have)) {
+            (true, _) => "yes".into(),
+            (false, true) => format!("{have}, update: {version}"),
+            (false, false) => have.into(),
+        }
     }
 
     /// `Available\x.wfx`: what Enter will do (build and install, or uninstall), the source and the readme.
@@ -593,8 +631,14 @@ mod view {
         let mut out = actions(&pl.name, &pl.version, installed_version(&pl.name).as_deref());
         for f in shown_files(&pl) {
             let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let what = if f == pl.script { "the source: the plugin is built from this script alone" } else { "how to use it" };
-            let mut e = Entry::file(&name, &format!("{what} (Enter or F3 to read)"));
+            let what = if f == pl.script {
+                "the source: the plugin is built from this script alone (Enter or F3 to read)"
+            } else if f.extension().is_some_and(|x| MEDIA.iter().any(|m| x.eq_ignore_ascii_case(m))) {
+                "screenshot or recording (Enter or F3 to see)"
+            } else {
+                "how to use it (Enter or F3 to read)"
+            };
+            let mut e = Entry::file(&name, what);
             if let Ok(m) = std::fs::metadata(&f) {
                 e.size = m.len();
                 e.mtime_ns = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
@@ -628,7 +672,7 @@ mod view {
                     pl.name, pl.kind, pl.name
                 ))
             }
-            [AVAILABLE, name, b] if *b == BUILD || *b == REBUILD => {
+            [AVAILABLE, name, b] if *b == BUILD || *b == REBUILD || b.starts_with(UPDATE_MARK) => {
                 let pl = plugin(name)?;
                 Some(format!(
                     "{} {} ({}) from bucket {}\r\n{}\r\n\r\nEnter on \"{b}\":\r\n\
@@ -663,7 +707,10 @@ mod view {
         fn a_plugin_folder_offers_install_or_uninstall_and_update() {
             let names = |v: Vec<Entry>| v.into_iter().map(|e| e.name).collect::<Vec<_>>();
             assert_eq!(names(actions("x", "0.2.0", None)), ["[ ] Build with rbang and install"]);
-            assert_eq!(names(actions("x", "0.2.0", Some("0.1.0"))), ["[x] Installed 0.1.0 - Enter to uninstall", REBUILD]);
+            assert_eq!(names(actions("x", "0.2.0", Some("0.1.0"))), ["[x] Installed 0.1.0 - Enter to uninstall", "[Update 0.1.0 to 0.2.0 with rbang]"]);
+            assert_eq!(names(actions("x", "0.2.0", Some("0.2.0"))), ["[x] Installed 0.2.0 - Enter to uninstall", REBUILD]);
+            assert!(newer("0.10.0", "0.9.1") && !newer("0.2.0", "0.2.0") && !newer("0.1.0", "0.2.0") && !newer("1.0.0", ""));
+            assert_eq!(installed_column("0.2.0", "0.1.0"), "0.1.0, update: 0.2.0");
             assert_eq!(names(actions("x", "0.2.0", Some(""))), ["[x] Installed - Enter to uninstall", REBUILD]);
             assert_eq!(actions("x", "0.2.0", Some(""))[0].installed, "yes");
             assert!(matches!(crate::wfx::execute("\\Available\\x.wfx\\[x] Installed 0.1.0 - Enter to uninstall", "open"), crate::wfx::Exec::TcCommand(484)));
@@ -679,7 +726,7 @@ mod view {
 }
 
 mod wfx {
-    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, CM_PLUGINS_CONFIG, Entry, INSTALLED, INSTALLED_MARK, REBUILD, UPDATE_BUCKETS, bucket, config, view};
+    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, CM_PLUGINS_CONFIG, Entry, INSTALLED, INSTALLED_MARK, REBUILD, UPDATE_BUCKETS, UPDATE_MARK, bucket, config, view};
     use std::collections::HashMap;
     use std::ffi::{CStr, c_char, c_int, c_void};
     use std::panic::catch_unwind;
@@ -839,6 +886,7 @@ mod wfx {
     #[unsafe(no_mangle)]
     pub extern "system" fn FsInitW(plugin_nr: c_int, progress: Option<ProgressProcW>, _log: *const c_void, request: Option<RequestProcW>) -> c_int {
         *PLUGIN.lock().unwrap() = (plugin_nr, progress, request);
+        let _ = catch_unwind(|| own_dir().map(|d| clean_old(&d)));
         0
     }
 
@@ -979,16 +1027,73 @@ mod wfx {
         Ok(zip)
     }
 
+    /// The folder this DLL was loaded from (Total Commander's plugins\ownplugins).
+    fn own_dir() -> Option<std::path::PathBuf> {
+        use windows_sys::Win32::System::LibraryLoader::{
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
+        };
+        let mut module = std::ptr::null_mut();
+        let mut buf = [0u16; 1024];
+        // SAFETY: plain Win32 calls with a local buffer; the refcount is not changed.
+        let n = unsafe {
+            if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, own_dir as *const u16, &mut module) == 0 {
+                return None;
+            }
+            GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32)
+        };
+        std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n as usize])).parent().map(|d| d.to_path_buf())
+    }
+
+    /// Lets Total Commander's install write over a plugin it has loaded: Windows refuses to overwrite a loaded
+    /// DLL but allows renaming it. So `x.wfx64` is renamed to `x.wfx64.old-<time>` (the loaded copy) and copied
+    /// back to `x.wfx64`, a plain file the update can replace. If the update is cancelled, the copy is the same
+    /// plugin. Old copies no longer loaded are deleted here and at start (clean_old).
+    pub fn unlock(dll: &std::path::Path) {
+        let Some(dir) = dll.parent() else { return };
+        clean_old(dir);
+        let stamp = crate::now_unix();
+        for f in [dll.to_path_buf(), std::path::PathBuf::from(format!("{}64", dll.display()))] {
+            if !f.is_file() {
+                continue;
+            }
+            let old = std::path::PathBuf::from(format!("{}.old-{stamp}", f.display()));
+            match std::fs::rename(&f, &old).and_then(|()| std::fs::copy(&old, &f)) {
+                Ok(_) => crate::log::line("info>", &format!("unlocked {} for the update (loaded copy: {})", f.display(), old.display())),
+                Err(e) => {
+                    crate::log::line("warn>", &format!("cannot unlock {}: {e}", f.display()));
+                    if !f.exists() {
+                        let _ = std::fs::rename(&old, &f);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Deletes `*.old-<time>` copies left by unlock (those still loaded refuse and stay).
+    pub fn clean_old(dir: &std::path::Path) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if e.file_name().to_string_lossy().contains(".old-") && std::fs::remove_file(e.path()).is_ok() {
+                crate::log::line("info>", &format!("deleted {}", e.path().display()));
+            }
+        }
+    }
+
     pub fn execute(path: &str, verb: &str) -> Exec {
         let p = view::parts(path);
         if p.last().is_some_and(|n| n.starts_with("! ")) || !verb.eq_ignore_ascii_case("open") {
             return Exec::Nothing;
         }
         match p.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-            [AVAILABLE, name, b] if *b == BUILD || *b == REBUILD => {
+            [AVAILABLE, name, b] if *b == BUILD || *b == REBUILD || b.starts_with(UPDATE_MARK) => {
                 let Some(pl) = view::plugin(name) else { return Exec::Error(format!("{name} is not in the buckets any more")) };
                 match build(&pl, &mut progress()) {
-                    Ok(zip) => Exec::Open(format!("{}\\", zip.display())),
+                    Ok(zip) => {
+                        // an update replaces files Total Commander may have loaded (ownplugins itself, for one)
+                        if let Some(i) = crate::installed::list().unwrap_or_default().iter().find(|i| i.name.eq_ignore_ascii_case(&pl.name)) {
+                            unlock(&crate::installed::expand(&i.path));
+                        }
+                        Exec::Open(format!("{}\\", zip.display()))
+                    }
                     Err(e) if e == "cancelled" => Exec::Nothing,
                     Err(e) => Exec::Error(e),
                 }
@@ -1273,6 +1378,29 @@ mod wfx {
             let mut buf = [0u16; 64];
             assert_eq!(FsContentGetValueW(w.as_ptr(), 2, 0, buf.as_mut_ptr().cast(), 128, 0), FT_STRINGW);
             assert_eq!(wide_str(buf.as_ptr()), "does x");
+        }
+
+        #[test]
+        fn a_loaded_plugin_can_be_written_over_after_unlock() {
+            use windows_sys::Win32::Foundation::FreeLibrary;
+            use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+            let dir = std::env::temp_dir().join(format!("ownplugins-unlock-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            // a real DLL, loaded like Total Commander loads x.wfx64
+            let dll = dir.join("x.wfx64");
+            std::fs::copy("C:\\Windows\\System32\\version.dll", &dll).unwrap();
+            let h = unsafe { LoadLibraryW(wide_z(&dll.display().to_string()).as_ptr()) };
+            assert!(!h.is_null());
+            assert!(std::fs::write(&dll, b"new").is_err(), "a loaded DLL cannot be overwritten");
+            unlock(&dir.join("x.wfx"));
+            std::fs::write(&dll, b"new").expect("after unlock the update can write it");
+            clean_old(&dir);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "the loaded old copy stays while loaded");
+            unsafe { FreeLibrary(h) };
+            clean_old(&dir);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "then it is deleted");
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[test]

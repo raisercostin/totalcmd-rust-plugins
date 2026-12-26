@@ -9,13 +9,18 @@ manager builds them on your PC with rbang and hands the zip to Total Commander's
   - `[x] Installed 0.1.0 - Enter to uninstall` when Total Commander has it: **Enter** opens Total Commander's
     Plugins settings; there **Configure** next to the plugin type, choose it, **Remove** (Total Commander keeps its
     plugin list in memory while it runs, so ownplugins does not edit `wincmd.ini` itself). Next to it
-    `[Rebuild with rbang and update]` builds it again and Total Commander asks to update it.
+    `[Update 0.1.0 to 0.2.0 with rbang]` when the bucket has a newer version (the Installed column of Available
+    says `0.1.0, update: 0.2.0`), else `[Rebuild with rbang and reinstall]`; Total Commander asks to update it.
+    Updating a plugin Total Commander has loaded works, ownplugins itself included: the loaded file is renamed to
+    `<file>.old-<time>` and copied back, so the install can write over it; the old copy is deleted later.
   - `[ ] Build with rbang and install` when it does not: **Enter** builds the plugin on your PC (`rbang build`, in Total Commander's
     progress dialog with Cancel; the first build of a plugin takes a few minutes, later ones seconds). Total
     Commander then opens the built zip and asks whether to install or update it, as when you press Enter on a plugin
     zip. **F3** explains these steps and shows the readme.
   - `<name>.rs`: the source. The plugin is built from this script alone. Enter or F3 to read it.
   - `readme.md`: how to use the plugin.
+  - Screenshots and recordings (`.png`, `.jpg`, `.gif`, `.webp`) the bucket keeps next to the script or in
+    `<name>/screenshots/`. Enter or F3 shows them.
 - **Installed**: the plugins Total Commander has (from `wincmd.ini`), with their version when their folder has a
   `pluginst.inf`. Enter opens the plugin's folder.
 - **Buckets**: the git repos it reads. Default:
