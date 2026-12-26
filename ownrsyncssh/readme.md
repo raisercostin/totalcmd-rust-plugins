@@ -10,8 +10,8 @@ Network Neighborhood (`\\\`). It changes nothing on your servers until you allow
 - **Size column**: folders show their size straight away, using the last value measured. When that value is older
   than 15 minutes, a background run measures it again on the server with **gdu** if the server has it, else
   `du -b`, else `du -k`. One run covers every subfolder of the folder you are in. Values are kept between sessions.
-  The column reads like `1.50 GB` and sorts by size. Hard links count once, as in `du`: two names for one 100 GB
-  file show 100 GB each, their folder 100 GB.
+  The column reads like `1.50 GB` and sorts by size. With `du`, hard links count once: two names for one 100 GB
+  file show 100 GB each, their folder 100 GB (with gdu they still count twice).
 - **Space / F5 / search on folders**: Total Commander normally lists a folder tree one folder at a time (one round
   trip each: that is why Secure FTP is slow). ownrsyncssh fetches the whole tree with one `find` and answers from
   memory. On a Synology home with 245,000 folders and 1.6 million entries this takes 2m20s instead of 245,000 round
