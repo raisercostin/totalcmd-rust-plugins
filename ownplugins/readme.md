@@ -6,17 +6,17 @@ manager builds them on your PC with rbang and hands the zip to Total Commander's
 
 - **Available**: every plugin of every bucket, with its type (`.wfx`, `.wdx`, `.wlx`, `.wcx`), version, the version
   you have installed, and what it does. Each plugin is a folder holding:
-  - `Build with rbang and install`: **Enter** builds the plugin on your PC (`rbang build`, in Total Commander's
+  - `[Build with rbang and install]`: **Enter** builds the plugin on your PC (`rbang build`, in Total Commander's
     progress dialog with Cancel; the first build of a plugin takes a few minutes, later ones seconds). Total
     Commander then opens the built zip and asks whether to install or update it, as when you press Enter on a plugin
-    zip. **F3** explains these steps.
+    zip. **F3** explains these steps and shows the readme.
   - `<name>.rs`: the source. The plugin is built from this script alone. Enter or F3 to read it.
   - `readme.md`: how to use the plugin.
 - **Installed**: the plugins Total Commander has (from `wincmd.ini`), with their version when their folder has a
   `pluginst.inf`. Enter opens the plugin's folder.
 - **Buckets**: the git repos it reads. Default:
   [github.com/raisercostin/totalcmd-rust-plugins](https://github.com/raisercostin/totalcmd-rust-plugins).
-  `+ Add bucket...` asks for a git URL, **F8** removes a bucket, `Update buckets` pulls them all now (otherwise each
+  `[Add bucket...]` asks for a git URL, **F8** removes a bucket, `[Update buckets]` pulls them all now (otherwise each
   is pulled at most once an hour, when you open Available).
 - A bucket is any git repo with one plugin per top-level folder: `<name>/<name>.rs`, an rbang script whose header
   says `//FILE pluginst.inf type=...`, `//PACKAGE ${NAME}.zip` and `//DESCRIPTION ...` (as every plugin in this repo).

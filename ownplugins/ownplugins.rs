@@ -14,11 +14,11 @@
 
 //! ownplugins - a plugin manager inside Total Commander, as a file-system plugin (`\\\ownplugins`):
 //!
-//! - `Buckets`: git repos of plugins (default: github.com/raisercostin/totalcmd-rust-plugins); `+ Add bucket...`,
-//!   F8 removes one, `Update buckets` pulls them all.
+//! - `Buckets`: git repos of plugins (default: github.com/raisercostin/totalcmd-rust-plugins); `[Add bucket...]`,
+//!   F8 removes one, `[Update buckets]` pulls them all.
 //! - `Available`: every plugin of every bucket: a top-level folder `<name>/` holding the rbang script `<name>.rs`.
 //!   Type, version and description come from the script header. Each is a folder with its source, its readme and
-//!   `Build with rbang and install`: Enter on it builds the plugin on this PC with `rbang build`, then tells Total
+//!   `[Build with rbang and install]`: Enter on it builds the plugin on this PC with `rbang build`, then tells Total
 //!   Commander to open the built zip, so Total Commander's own install question takes over.
 //! - `Installed`: the plugins Total Commander has (wincmd.ini), with their version.
 //!
@@ -37,10 +37,11 @@ pub const DEFAULT_BUCKET: &str = "https://github.com/raisercostin/totalcmd-rust-
 pub const AVAILABLE: &str = "Available";
 pub const INSTALLED: &str = "Installed";
 pub const BUCKETS: &str = "Buckets";
-pub const ADD_BUCKET: &str = "+ Add bucket...";
-pub const UPDATE_BUCKETS: &str = "Update buckets";
+/// Actions are shown in brackets, apart from plugins and files.
+pub const ADD_BUCKET: &str = "[Add bucket...]";
+pub const UPDATE_BUCKETS: &str = "[Update buckets]";
 /// Inside `Available\<plugin>`: the entry whose Enter builds and installs it.
-pub const BUILD: &str = "Build with rbang and install";
+pub const BUILD: &str = "[Build with rbang and install]";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -597,8 +598,11 @@ mod view {
                     "{} {} ({}) from bucket {}\r\n{}\r\n\r\nEnter on \"{BUILD}\":\r\n\
                      1. rbang build {}\r\n   compiles the script on this PC (needs Rust and rbang; the first build of a plugin takes minutes, later ones seconds)\r\n\
                      2. Total Commander opens the built {}.zip and asks whether to install it, as when you press Enter on a plugin zip\r\n\r\n\
-                     Nothing is installed without that question. The source and the readme are next to this entry.\r\n",
-                    pl.name, pl.version, pl.kind, pl.bucket, pl.description, pl.script.display(), pl.name
+                     Nothing is installed without that question. The source and the readme are next to this entry.\r\n\r\n\
+                     ---- {} ----\r\n\r\n{}",
+                    pl.name, pl.version, pl.kind, pl.bucket, pl.description, pl.script.display(), pl.name,
+                    readme(&pl).and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "no readme".into()),
+                    readme(&pl).and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default()
                 ))
             }
             [INSTALLED, name] => {
@@ -1215,7 +1219,7 @@ mod wfx {
         #[test]
         fn only_buckets_can_be_deleted() {
             assert!(!delete("\\Available\\x.wfx"));
-            assert!(!delete("\\Buckets\\+ Add bucket..."));
+            assert!(!delete(&format!("\\Buckets\\{ADD_BUCKET}")));
             assert!(!delete("\\Buckets\\no-such-bucket"));
         }
 
@@ -1256,6 +1260,7 @@ mod live {
         let inside: Vec<String> = view::plugin_entries("linktarget.wdx").into_iter().map(|e| e.name).collect();
         assert_eq!(inside, [crate::BUILD, "linktarget.rs", "readme.md"]);
         assert!(view::text_of(&format!("\\Available\\linktarget.wdx\\{}", crate::BUILD)).unwrap().contains("rbang build"));
+        assert!(view::text_of(&format!("\\Available\\linktarget.wdx\\{}", crate::BUILD)).unwrap().contains("---- readme.md ----"));
         assert!(view::local_file("\\Available\\linktarget.wdx\\linktarget.rs").is_some_and(|f| f.is_file()));
     }
 }
