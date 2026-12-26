@@ -9,6 +9,7 @@ install zip.
 |---|---|---|
 | [idevicefs](idevicefs/readme.md) | file system (WFX) | browse an iPad or iPhone over USB: media and shared app files, copy, settings |
 | [linktarget](linktarget/readme.md) | content (WDX) | columns with the target of symbolic links and junctions |
+| [ownplugins](ownplugins/readme.md) | file system (WFX) | plugin manager: installs the plugins of buckets (git repos of rbang scripts, this one by default), built on your PC with rbang |
 | [ownrsyncssh](ownrsyncssh/readme.md) | file system (WFX) | ssh hosts from ~/.ssh/config: fast browsing, instant folder sizes (gdu/du in the background), rsync copies, delete to a .recyclebin, rename |
 | [plistview](plistview/readme.md) | lister (WLX) | Apple property lists (binary and XML `.plist`) as readable text |
 | [SQLiteFreeViewer](SQLiteFreeViewer/readme.md) | lister (WLX) | SQLite databases: grid, tables, queries, records, read-only, with a current SQLite; huge tables scroll |

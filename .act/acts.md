@@ -13,7 +13,7 @@
   - [ ] `act05` SQLiteFreeViewer grid: table dropdown, query box, record view, info page, copy as TSV, search, status bar, rowid paging #status/open
   - [ ] `act04` SQLiteFreeViewer: read-only lister with a current bundled SQLite; detects by header #status/open
 - [x] `act03` one project for all Total Commander Rust plugins: merge linktarget, idevicefs, plistview with history into totalcmd-plugins, one folder per plugin, shared readme and acts #status/closed
-- [ ] `act14` plugin manager plugin: folders Available, Installed, Buckets in Network Neighborhood; builds bucket plugins with rbang and opens their zip to install #status/open
+- [ ] `act14` plugin manager plugin: folders Available, Installed, Buckets in Network Neighborhood; builds bucket plugins with rbang and opens their zip to install #doing/actor01 #lease-start/1798287201 #lease-duration/PT1H #status/doing
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -86,6 +86,7 @@
 - 2026-12-26T14:03:01+02 #actor/actor01 created title="plugin manager plugin: \\\\<name> with Available, Installed, Buckets; builds bucket plugins with rbang and opens their zip to install"
 - 2026-12-26T14:03:19+02 #actor/actor01 updated title="plugin manager plugin: \\\\<name> with Available, Installed, Buckets; builds bucket plugins with rbang and opens their zip to install"
 - 2026-12-26T14:03:26+02 #actor/actor01 updated title="plugin manager plugin: folders Available, Installed, Buckets in Network Neighborhood; builds bucket plugins with rbang and opens their zip to install"
+- 2026-12-26T14:13:21+02 #actor/actor01 started duration="PT1H" expires-unix="1798290801"
 
 ## Graph
 
