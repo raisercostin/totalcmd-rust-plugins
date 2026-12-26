@@ -150,7 +150,7 @@ mod tclog {
 
     /// The thread Total Commander initialised the plugin on (its main window's thread).
     pub static MAIN: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
-    /// Lines from other threads (background size runs), shown the next time the main thread calls the plugin.
+    /// Lines from other threads (background size runs), on their way to the main thread (see `wake`).
     static LATER: Mutex<Vec<(c_int, String)>> = Mutex::new(Vec::new());
 
     pub fn on_main_thread() -> bool {
@@ -165,10 +165,60 @@ mod tclog {
             if l.len() < 1000 {
                 l.push((kind, text.to_string()));
             }
+            drop(l);
+            wake();
             return;
         }
         flush();
         call(kind, text);
+    }
+
+    // A hidden window on the main thread: other threads post to it (without waiting) and it shows their lines as
+    // soon as Total Commander handles its messages, so a background command appears the moment it starts.
+    // A system class ("STATIC") with a replaced window procedure: a class of our own would outlive the DLL.
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, CreateWindowExW, GWLP_WNDPROC, HWND_MESSAGE, PostMessageW, SetWindowLongPtrW, WM_APP, WNDPROC,
+    };
+    static WINDOW: AtomicIsize = AtomicIsize::new(0);
+    static OLD_PROC: AtomicIsize = AtomicIsize::new(0);
+    const WM_FLUSH: u32 = WM_APP + 0x52;
+
+    unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if msg == WM_FLUSH {
+            let _ = std::panic::catch_unwind(flush);
+            return 0;
+        }
+        // SAFETY: OLD_PROC holds the STATIC class procedure this window had before.
+        let old: WNDPROC = unsafe { std::mem::transmute(OLD_PROC.load(Ordering::SeqCst)) };
+        unsafe { CallWindowProcW(old, h, msg, w, l) }
+    }
+
+    /// Creates the hidden window; on the main thread, once.
+    pub fn init_window() {
+        if WINDOW.load(Ordering::SeqCst) != 0 {
+            return;
+        }
+        let class: Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
+        // SAFETY: a message-only window of a system class; its procedure is replaced right after.
+        unsafe {
+            let h = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            if h.is_null() {
+                return;
+            }
+            let old = SetWindowLongPtrW(h, GWLP_WNDPROC, window_proc as *const () as isize);
+            OLD_PROC.store(old, Ordering::SeqCst);
+            WINDOW.store(h as isize, Ordering::SeqCst);
+        }
+    }
+
+    fn wake() {
+        let h = WINDOW.load(Ordering::SeqCst);
+        if h != 0 {
+            // SAFETY: posting never waits for the main thread
+            unsafe { PostMessageW(h as HWND, WM_FLUSH, 0, 0) };
+        }
     }
 
     /// Shows the lines queued by other threads; on the main thread only.
@@ -218,6 +268,39 @@ mod tclog {
     pub fn disconnect(host: &str) {
         CONNECTED.lock().unwrap().retain(|h| h != host);
         send(DISCONNECT, &format!("DISCONNECT \\{host}"));
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+        extern "system" fn total_commander_log(_nr: c_int, _kind: c_int, text: *const u16) {
+            let n = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+            SEEN.lock().unwrap().push(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, n) }));
+            assert_eq!(*MAIN.lock().unwrap(), Some(std::thread::current().id()), "the log callback runs on the main thread");
+        }
+
+        #[test]
+        fn a_background_command_shows_in_the_log_while_the_main_thread_is_idle() {
+            *PROC.lock().unwrap() = Some((1, total_commander_log));
+            *MAIN.lock().unwrap() = Some(std::thread::current().id());
+            init_window();
+            CONNECTED.lock().unwrap().push("bg-host".into());
+            std::thread::spawn(|| details("bg-host", "call> du -b /x")).join().unwrap();
+            assert!(SEEN.lock().unwrap().is_empty(), "nothing runs on the background thread");
+            // what Total Commander's message loop does when idle
+            let started = std::time::Instant::now();
+            while SEEN.lock().unwrap().is_empty() && started.elapsed() < std::time::Duration::from_secs(2) {
+                let mut msg: MSG = unsafe { std::mem::zeroed() };
+                while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                    unsafe { DispatchMessageW(&msg) };
+                }
+            }
+            assert_eq!(*SEEN.lock().unwrap(), ["call> du -b /x"]);
+        }
     }
 }
 
@@ -1507,6 +1590,7 @@ mod wfx {
         *PLUGIN.lock().unwrap() = (plugin_nr, progress);
         *crate::tclog::PROC.lock().unwrap() = log.map(|l| (plugin_nr, l));
         *crate::tclog::MAIN.lock().unwrap() = Some(std::thread::current().id());
+        crate::tclog::init_window();
         0
     }
 

@@ -20,7 +20,8 @@ Network Neighborhood (`\\\`). Read-only: it never changes anything on the server
   with Cancel (as Secure FTP does while connecting). Connecting gives up after 5 s, a silent server after 20 s, and a
   host that just failed answers at once with its error for the next 30 s.
 - **Connection log**: like Secure FTP, the FTP bar above the panels shows each command the plugin runs (`find`,
-  `du`/`gdu`, `rsync`, `head`) with its result and duration; Disconnect closes the host's ssh connection.
+  `du`/`gdu`, `rsync`, `head`) the moment it starts, background size runs included, then its result and duration;
+  Disconnect closes the host's ssh connection.
 - Errors show as an entry named `! <message>` in the folder.
 - Works with any server that has a POSIX shell: GNU find (Linux, Synology) or busybox/toybox (Android, routers).
 
