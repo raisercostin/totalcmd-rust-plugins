@@ -14,7 +14,7 @@
 
 //! ownplugins - a plugin manager inside Total Commander, as a file-system plugin (`\\\ownplugins`):
 //!
-//! - `Buckets`: git repos of plugins (default: github.com/raisercostin/totalcmd-rust-plugins); `[Add bucket...]`,
+//! - `Buckets`: git repos of plugins (default: github.com/raisercostin/totalcmd-rust-plugins); `[Add bucket]`,
 //!   F8 removes one, `[Update buckets]` pulls them all.
 //! - `Available`: every plugin of every bucket: a top-level folder `<name>/` holding the rbang script `<name>.rs`.
 //!   Type, version and description come from the script header. Each is a folder with its source, its readme and
@@ -38,14 +38,15 @@ pub const AVAILABLE: &str = "Available";
 pub const INSTALLED: &str = "Installed";
 pub const BUCKETS: &str = "Buckets";
 /// Actions are shown in brackets, apart from plugins and files.
-pub const ADD_BUCKET: &str = "[Add bucket...]";
+/// No dots in action names: Total Commander shows the text after the last dot as the extension.
+pub const ADD_BUCKET: &str = "[Add bucket]";
 pub const UPDATE_BUCKETS: &str = "[Update buckets]";
 /// Inside `Available\<plugin>`: the entry whose Enter builds and installs it.
 pub const BUILD: &str = "[ ] Build with rbang and install";
 /// Inside `Available\<plugin>` when Total Commander has it: rebuild and update; `[x] Installed ...` uninstalls.
 pub const REBUILD: &str = "[Rebuild with rbang and reinstall]";
-/// `[Update 0.1.0 to 0.2.0 with rbang]`: the bucket has a newer version than Total Commander.
-pub const UPDATE_MARK: &str = "[Update ";
+/// The bucket has a newer version than Total Commander (both in the Version and Installed columns).
+pub const UPDATE: &str = "[Update with rbang]";
 pub const INSTALLED_MARK: &str = "[x] ";
 /// Total Commander's internal command "Conf: Plugins" (TOTALCMD.INC), sent as WM_USER+51.
 pub const CM_PLUGINS_CONFIG: usize = 484;
@@ -491,7 +492,7 @@ mod installed {
 
 /// The folders: listings, and what Enter / F3 / F8 do in them.
 mod view {
-    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, Entry, INSTALLED, INSTALLED_MARK, REBUILD, UPDATE_BUCKETS, UPDATE_MARK, bucket, config, installed};
+    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, Entry, INSTALLED, INSTALLED_MARK, REBUILD, UPDATE, UPDATE_BUCKETS, bucket, config, installed};
 
     /// `\Available\x.wfx` → ["Available", "x.wfx"].
     pub fn parts(path: &str) -> Vec<String> {
@@ -585,9 +586,9 @@ mod view {
         have.iter().find(|i| i.name.eq_ignore_ascii_case(name)).map(installed::version)
     }
 
-    /// `[x] Installed 0.1.0 - Enter to uninstall`.
-    pub fn uninstall_name(version: &str) -> String {
-        if version.is_empty() { format!("{INSTALLED_MARK}Installed - Enter to uninstall") } else { format!("{INSTALLED_MARK}Installed {version} - Enter to uninstall") }
+    /// `[x] Installed - Enter to uninstall` (the version is in the Installed column: no dots in the name).
+    pub fn uninstall_name() -> String {
+        format!("{INSTALLED_MARK}Installed - Enter to uninstall")
     }
 
     /// The action entries of a plugin folder: `[ ]` build and install when Total Commander does not have it;
@@ -598,21 +599,16 @@ mod view {
             build.version = version.into();
             return vec![build];
         };
-        let mut x = Entry::file(&uninstall_name(have), "Enter: opens Total Commander's Plugins settings: Configure, choose the plugin, Remove. F3: details");
+        let mut x = Entry::file(&uninstall_name(), "Enter: opens Total Commander's Plugins settings: Configure, choose the plugin, Remove. F3: details");
         x.version = version.into();
         x.installed = if have.is_empty() { "yes".into() } else { have.into() };
         let mut re = if newer(version, have) {
-            Entry::file(&update_name(have, version), &format!("Enter: builds {name}.rs {version} with rbang, then Total Commander asks to update {have} to it"))
+            Entry::file(UPDATE, &format!("Enter: builds {name}.rs {version} with rbang, then Total Commander asks to update {have} to it"))
         } else {
             Entry::file(REBUILD, &format!("Enter: builds {name}.rs again with rbang (the bucket has the same version), then Total Commander asks to update it"))
         };
         re.version = version.into();
         vec![x, re]
-    }
-
-    /// `[Update 0.1.0 to 0.2.0 with rbang]`.
-    pub fn update_name(have: &str, version: &str) -> String {
-        format!("{UPDATE_MARK}{have} to {version} with rbang]")
     }
 
     /// True when the bucket's `version` is above the installed `have` (numeric parts: 0.10.0 > 0.9.1).
@@ -677,7 +673,7 @@ mod view {
                     pl.name, pl.kind, pl.name
                 ))
             }
-            [AVAILABLE, name, b] if *b == BUILD || *b == REBUILD || b.starts_with(UPDATE_MARK) => {
+            [AVAILABLE, name, b] if *b == BUILD || *b == REBUILD || *b == UPDATE => {
                 let pl = plugin(name)?;
                 Some(format!(
                     "{} {} ({}) from bucket {}\r\n{}\r\n\r\nEnter on \"{b}\":\r\n\
@@ -712,13 +708,17 @@ mod view {
         fn a_plugin_folder_offers_install_or_uninstall_and_update() {
             let names = |v: Vec<Entry>| v.into_iter().map(|e| e.name).collect::<Vec<_>>();
             assert_eq!(names(actions("x", "0.2.0", None)), ["[ ] Build with rbang and install"]);
-            assert_eq!(names(actions("x", "0.2.0", Some("0.1.0"))), ["[x] Installed 0.1.0 - Enter to uninstall", "[Update 0.1.0 to 0.2.0 with rbang]"]);
-            assert_eq!(names(actions("x", "0.2.0", Some("0.2.0"))), ["[x] Installed 0.2.0 - Enter to uninstall", REBUILD]);
+            assert_eq!(names(actions("x", "0.2.0", Some("0.1.0"))), ["[x] Installed - Enter to uninstall", UPDATE]);
+            assert_eq!(names(actions("x", "0.2.0", Some("0.2.0"))), ["[x] Installed - Enter to uninstall", REBUILD]);
             assert!(newer("0.10.0", "0.9.1") && !newer("0.2.0", "0.2.0") && !newer("0.1.0", "0.2.0") && !newer("1.0.0", ""));
             assert_eq!(installed_column("0.2.0", "0.1.0"), "0.1.0, update: 0.2.0");
             assert_eq!(names(actions("x", "0.2.0", Some(""))), ["[x] Installed - Enter to uninstall", REBUILD]);
             assert_eq!(actions("x", "0.2.0", Some(""))[0].installed, "yes");
-            assert!(matches!(crate::wfx::execute("\\Available\\x.wfx\\[x] Installed 0.1.0 - Enter to uninstall", "open"), crate::wfx::Exec::TcCommand(484)));
+            assert!(matches!(crate::wfx::execute("\\Available\\x.wfx\\[x] Installed - Enter to uninstall", "open"), crate::wfx::Exec::TcCommand(484)));
+            for e in [actions("x", "0.2.0", None), actions("x", "0.2.0", Some("0.1.0")), actions("x", "0.2.0", Some("0.2.0"))].concat() {
+                assert!(!e.name.contains('.'), "{}: Total Commander would split it at the dot", e.name);
+            }
+            assert!(!ADD_BUCKET.contains('.') && !UPDATE_BUCKETS.contains('.'));
         }
 
         #[test]
@@ -731,7 +731,7 @@ mod view {
 }
 
 mod wfx {
-    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, CM_PLUGINS_CONFIG, Entry, INSTALLED, INSTALLED_MARK, REBUILD, UPDATE_BUCKETS, UPDATE_MARK, bucket, config, view};
+    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, CM_PLUGINS_CONFIG, Entry, INSTALLED, INSTALLED_MARK, REBUILD, UPDATE, UPDATE_BUCKETS, bucket, config, view};
     use std::collections::HashMap;
     use std::ffi::{CStr, c_char, c_int, c_void};
     use std::panic::catch_unwind;
@@ -1089,7 +1089,7 @@ mod wfx {
             return Exec::Nothing;
         }
         match p.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-            [AVAILABLE, name, b] if *b == BUILD || *b == REBUILD || b.starts_with(UPDATE_MARK) => {
+            [AVAILABLE, name, b] if *b == BUILD || *b == REBUILD || *b == UPDATE => {
                 let Some(pl) = view::plugin(name) else { return Exec::Error(format!("{name} is not in the buckets any more")) };
                 match build(&pl, &mut progress()) {
                     Ok(zip) => {

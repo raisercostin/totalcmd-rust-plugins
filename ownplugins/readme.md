@@ -6,10 +6,10 @@ manager builds them on your PC with rbang and hands the zip to Total Commander's
 
 - **Available**: every plugin of every bucket, with its type (`.wfx`, `.wdx`, `.wlx`, `.wcx`), version, the version
   you have installed, and what it does. Each plugin is a folder holding:
-  - `[x] Installed 0.1.0 - Enter to uninstall` when Total Commander has it: **Enter** opens Total Commander's
+  - `[x] Installed - Enter to uninstall` when Total Commander has it: **Enter** opens Total Commander's
     Plugins settings; there **Configure** next to the plugin type, choose it, **Remove** (Total Commander keeps its
     plugin list in memory while it runs, so ownplugins does not edit `wincmd.ini` itself). Next to it
-    `[Update 0.1.0 to 0.2.0 with rbang]` when the bucket has a newer version (the Installed column of Available
+    `[Update with rbang]` when the bucket has a newer version (the Installed column of Available
     says `0.1.0, update: 0.2.0`), else `[Rebuild with rbang and reinstall]`; Total Commander asks to update it.
     Updating a plugin Total Commander has loaded works, ownplugins itself included: the loaded file is renamed to
     `<file>.old-<time>` and copied back, so the install can write over it; the old copy is deleted later.
@@ -25,7 +25,7 @@ manager builds them on your PC with rbang and hands the zip to Total Commander's
   `pluginst.inf`. Enter opens the plugin's folder.
 - **Buckets**: the git repos it reads. Default:
   [github.com/raisercostin/totalcmd-rust-plugins](https://github.com/raisercostin/totalcmd-rust-plugins).
-  `[Add bucket...]` asks for a git URL, **F8** removes a bucket, `[Update buckets]` pulls them all now (otherwise each
+  `[Add bucket]` asks for a git URL, **F8** removes a bucket, `[Update buckets]` pulls them all now (otherwise each
   is pulled at most once an hour, when you open Available).
 - A bucket is any git repo with one plugin per top-level folder: `<name>/<name>.rs`, an rbang script whose header
   says `//FILE pluginst.inf type=...`, `//PACKAGE ${NAME}.zip` and `//DESCRIPTION ...` (as every plugin in this repo).
