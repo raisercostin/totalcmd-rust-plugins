@@ -2031,8 +2031,19 @@ mod wfx {
         *REQUEST.lock().unwrap() = request;
         *crate::tclog::PROC.lock().unwrap() = log.map(|l| (plugin_nr, l));
         *crate::tclog::MAIN.lock().unwrap() = Some(std::thread::current().id());
+        pin();
         crate::tclog::init_window();
         0
+    }
+
+    /// Keeps the DLL loaded until Total Commander exits. Removing the plugin in Total Commander unloads it, but its
+    /// threads (ssh readers, background size runs) and the hidden log window would still run its code: Total
+    /// Commander crashed (access violation in an unloaded module). A pinned DLL ignores FreeLibrary.
+    pub fn pin() {
+        use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW};
+        let mut module = std::ptr::null_mut();
+        // SAFETY: pins the module that contains this function; the handle is not used.
+        unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, pin as *const u16, &mut module) };
     }
 
     fn disconnect(root: &str) -> bool {
@@ -2057,6 +2068,7 @@ mod wfx {
     #[unsafe(no_mangle)]
     pub extern "system" fn FsInit(plugin_nr: c_int, _progress: *const c_void, _log: *const c_void, _request: *const c_void) -> c_int {
         PLUGIN.lock().unwrap().0 = plugin_nr;
+        pin();
         0
     }
 
@@ -2926,5 +2938,26 @@ mod live {
         assert_eq!(sh(&format!("[ -e '{entry}' ] || [ -e '{sub_entry}' ]")).1, 1);
         sh(&format!("rm -rf -- '{base}'; rmdir '{bin}' 2>/dev/null; true"));
         let _ = std::fs::remove_file(ini);
+    }
+
+    /// Like Total Commander removing the plugin: load the built DLL, start it, unload it. It must stay loaded (its
+    /// threads and hidden window still run its code). Build first: `rbang build ownrsyncssh.rs`.
+    #[test]
+    #[ignore]
+    fn removing_the_plugin_leaves_its_code_loaded() {
+        use windows_sys::Win32::Foundation::FreeLibrary;
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+        let dll = std::path::Path::new(file!()).with_extension("wfx64");
+        assert!(dll.exists(), "build first: {}", dll.display());
+        let w: Vec<u16> = dll.display().to_string().encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let m = LoadLibraryW(w.as_ptr());
+            assert!(!m.is_null(), "load {}", dll.display());
+            let init = GetProcAddress(m, c"FsInitW".as_ptr().cast()).expect("FsInitW");
+            let init: extern "system" fn(i32, usize, usize, usize) -> i32 = std::mem::transmute(init);
+            assert_eq!(init(7, 0, 0, 0), 0);
+            FreeLibrary(m);
+            assert!(!GetModuleHandleW(w.as_ptr()).is_null(), "the DLL was unloaded: removing the plugin would crash Total Commander");
+        }
     }
 }
