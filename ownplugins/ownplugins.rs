@@ -1,5 +1,5 @@
 //DESCRIPTION install Total Commander plugins from buckets (git repos of rbang scripts), built on your PC with rbang; Total Commander file-system plugin
-//DEPS windows-sys:0.59:Win32_Foundation,Win32_Storage_FileSystem,Win32_System_LibraryLoader,Win32_UI_WindowsAndMessaging
+//DEPS windows-sys:0.59:Win32_Foundation,Win32_Security,Win32_Storage_FileSystem,Win32_System_LibraryLoader,Win32_System_Threading,Win32_UI_WindowsAndMessaging
 //ICON <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
 //ICON <path d="M4 10l12-6 12 6v13l-12 6-12-6z" fill="#c98a3a"/><path d="M4 10l12 6 12-6M16 16v13" stroke="#7a4f1c" stroke-width="1.6" fill="none"/>
 //ICON <circle cx="24" cy="24" r="6.5" fill="#2f9e5b"/><path d="M24 20.5v7M20.5 24h7" stroke="#fff" stroke-width="2.2"/></svg>
@@ -17,8 +17,9 @@
 //! - `Buckets`: git repos of plugins (default: github.com/raisercostin/totalcmd-rust-plugins); `+ Add bucket...`,
 //!   F8 removes one, `Update buckets` pulls them all.
 //! - `Available`: every plugin of every bucket: a top-level folder `<name>/` holding the rbang script `<name>.rs`.
-//!   Type, version and description come from the script header. F3 shows its readme. Enter builds it on this PC
-//!   with `rbang build` and opens the built zip, so Total Commander's own install dialog takes over.
+//!   Type, version and description come from the script header. Each is a folder with its source, its readme and
+//!   `Build with rbang and install`: Enter on it builds the plugin on this PC with `rbang build`, then tells Total
+//!   Commander to open the built zip, so Total Commander's own install question takes over.
 //! - `Installed`: the plugins Total Commander has (wincmd.ini), with their version.
 //!
 //! Distribution is the script alone: Rust and rbang on the PC build it.
@@ -38,12 +39,15 @@ pub const INSTALLED: &str = "Installed";
 pub const BUCKETS: &str = "Buckets";
 pub const ADD_BUCKET: &str = "+ Add bucket...";
 pub const UPDATE_BUCKETS: &str = "Update buckets";
+/// Inside `Available\<plugin>`: the entry whose Enter builds and installs it.
+pub const BUILD: &str = "Build with rbang and install";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub name: String,
     pub dir: bool,
     pub mtime_ns: u64,
+    pub size: u64,
     /// The columns: Version, Installed, Description.
     pub version: String,
     pub installed: String,
@@ -52,7 +56,7 @@ pub struct Entry {
 
 impl Entry {
     pub fn folder(name: &str) -> Self {
-        Entry { name: name.into(), dir: true, mtime_ns: 0, version: String::new(), installed: String::new(), description: String::new() }
+        Entry { name: name.into(), dir: true, mtime_ns: 0, size: 0, version: String::new(), installed: String::new(), description: String::new() }
     }
     pub fn file(name: &str, description: &str) -> Self {
         Entry { dir: false, description: description.into(), ..Entry::folder(name) }
@@ -474,7 +478,7 @@ mod installed {
 
 /// The folders: listings, and what Enter / F3 / F8 do in them.
 mod view {
-    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, Entry, INSTALLED, UPDATE_BUCKETS, bucket, config, installed};
+    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, Entry, INSTALLED, UPDATE_BUCKETS, bucket, config, installed};
 
     /// `\Available\x.wfx` → ["Available", "x.wfx"].
     pub fn parts(path: &str) -> Vec<String> {
@@ -489,7 +493,8 @@ mod view {
                 out.push((Entry::message(&format!("{}: {e}", bucket::name(&url))), None));
             }
             for p in bucket::plugins(&url, &bucket::dir(&url)) {
-                let mut e = Entry::file(&format!("{}.{}", p.name, p.kind), &p.description);
+                let mut e = Entry::folder(&format!("{}.{}", p.name, p.kind));
+                e.description = p.description.clone();
                 e.version = p.version.clone();
                 e.installed = have.iter().find(|i| i.name.eq_ignore_ascii_case(&p.name)).map(|i| {
                     let v = installed::version(i);
@@ -526,7 +531,7 @@ mod view {
 
     pub fn root() -> Vec<Entry> {
         let mut a = Entry::folder(AVAILABLE);
-        a.description = "plugins in the buckets: Enter builds one and opens Total Commander's install".into();
+        a.description = "plugins in the buckets: each a folder with its source, readme and a build-and-install entry".into();
         let mut i = Entry::folder(INSTALLED);
         i.description = "plugins Total Commander has".into();
         let mut b = Entry::folder(BUCKETS);
@@ -539,17 +544,61 @@ mod view {
         config::buckets().iter().flat_map(|u| bucket::plugins(u, &bucket::dir(u))).find(|p| format!("{}.{}", p.name, p.kind).eq_ignore_ascii_case(entry))
     }
 
-    /// F3 / F5 on an entry: its readme (Available), what it is (Installed, Buckets).
+    /// The readme next to a plugin's script, when its bucket has one.
+    fn readme(pl: &bucket::Plugin) -> Option<std::path::PathBuf> {
+        ["readme.md", "README.md"].iter().map(|n| pl.script.with_file_name(n)).find(|p| p.is_file())
+    }
+
+    /// The real files shown inside `Available\<plugin>`: the script and its readme.
+    fn shown_files(pl: &bucket::Plugin) -> Vec<std::path::PathBuf> {
+        std::iter::once(pl.script.clone()).chain(readme(pl)).collect()
+    }
+
+    /// `Available\x.wfx`: what Enter will do (build, then install), the source and the readme.
+    pub fn plugin_entries(name: &str) -> Vec<Entry> {
+        let Some(pl) = plugin(name) else { return vec![Entry::message(&format!("{name} is not in the buckets any more"))] };
+        let mut build = Entry::file(BUILD, "");
+        build.version = pl.version.clone();
+        build.description = format!(
+            "Enter: builds {}.rs on this PC with rbang (Rust), then Total Commander asks to install it. F3: details",
+            pl.name
+        );
+        let mut out = vec![build];
+        for f in shown_files(&pl) {
+            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let what = if f == pl.script { "the source: the plugin is built from this script alone" } else { "how to use it" };
+            let mut e = Entry::file(&name, &format!("{what} (Enter or F3 to read)"));
+            if let Ok(m) = std::fs::metadata(&f) {
+                e.size = m.len();
+                e.mtime_ns = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+            }
+            out.push(e);
+        }
+        out
+    }
+
+    /// `\Available\x.wfx\x.rs` → the real file in the bucket clone.
+    pub fn local_file(path: &str) -> Option<std::path::PathBuf> {
+        let p = parts(path);
+        let [folder, name, file] = p.as_slice() else { return None };
+        if folder != AVAILABLE {
+            return None;
+        }
+        shown_files(&plugin(name)?).into_iter().find(|f| f.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(file)))
+    }
+
+    /// F3 / F5 on an entry: what Build does (Available), what it is (Installed, Buckets).
     pub fn text_of(path: &str) -> Option<String> {
         let p = parts(path);
         match p.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-            [AVAILABLE, name] => {
+            [AVAILABLE, name, BUILD] => {
                 let pl = plugin(name)?;
-                let readme = pl.script.with_file_name("readme.md");
-                let body = std::fs::read_to_string(&readme).or_else(|_| std::fs::read_to_string(pl.script.with_file_name("README.md"))).unwrap_or_default();
                 Some(format!(
-                    "{} {} ({}) from bucket {}\r\n{}\r\nEnter builds it with rbang and opens Total Commander's install.\r\n\r\n{}",
-                    pl.name, pl.version, pl.kind, pl.bucket, pl.description, body
+                    "{} {} ({}) from bucket {}\r\n{}\r\n\r\nEnter on \"{BUILD}\":\r\n\
+                     1. rbang build {}\r\n   compiles the script on this PC (needs Rust and rbang; the first build of a plugin takes minutes, later ones seconds)\r\n\
+                     2. Total Commander opens the built {}.zip and asks whether to install it, as when you press Enter on a plugin zip\r\n\r\n\
+                     Nothing is installed without that question. The source and the readme are next to this entry.\r\n",
+                    pl.name, pl.version, pl.kind, pl.bucket, pl.description, pl.script.display(), pl.name
                 ))
             }
             [INSTALLED, name] => {
@@ -580,7 +629,7 @@ mod view {
 }
 
 mod wfx {
-    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, Entry, INSTALLED, UPDATE_BUCKETS, bucket, config, view};
+    use crate::{ADD_BUCKET, AVAILABLE, BUCKETS, BUILD, Entry, INSTALLED, UPDATE_BUCKETS, bucket, config, view};
     use std::collections::HashMap;
     use std::ffi::{CStr, c_char, c_int, c_void};
     use std::panic::catch_unwind;
@@ -603,6 +652,7 @@ mod wfx {
     const FS_FILE_WRITEERROR: c_int = 4;
     const FS_EXEC_OK: c_int = 0;
     const FS_EXEC_ERROR: c_int = 1;
+    const FS_EXEC_YOURSELF: c_int = -1;
     const FS_EXEC_SYMLINK: c_int = -2;
     // fsplugin.h RequestProc types: RT_URL 7, RT_MsgOK 8, RT_MsgYesNo 9
     const RT_URL: c_int = 7;
@@ -638,8 +688,8 @@ mod wfx {
         data.ftLastWriteTime = filetime(e.mtime_ns);
         data.ftCreationTime = data.ftLastWriteTime;
         data.ftLastAccessTime = data.ftLastWriteTime;
-        data.nFileSizeHigh = 0;
-        data.nFileSizeLow = 0;
+        data.nFileSizeHigh = (e.size >> 32) as u32;
+        data.nFileSizeLow = e.size as u32;
         data.dwReserved0 = 0;
         data.dwReserved1 = 0;
         let wide: Vec<u16> = e.name.encode_utf16().take(259).collect();
@@ -700,6 +750,7 @@ mod wfx {
         let list = match p.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
             [] => view::root(),
             [AVAILABLE] => view::available(&mut progress()).into_iter().map(|(e, _)| e).collect(),
+            [AVAILABLE, name] => view::plugin_entries(name),
             [INSTALLED] => view::installed_entries(),
             [BUCKETS] => view::bucket_entries(),
             _ => Vec::new(),
@@ -851,8 +902,12 @@ mod wfx {
 
     pub enum Exec {
         Nothing,
-        /// Total Commander goes there (a folder of the plugin, or a local path such as the built zip).
+        /// Total Commander goes to a folder of this plugin.
         Go(String),
+        /// Total Commander opens a local folder or zip (a plugin zip: its install question), as its `cd` does.
+        Open(String),
+        /// Total Commander fetches the file (FsGetFileW) and opens it.
+        Yourself,
         Error(String),
     }
 
@@ -878,18 +933,22 @@ mod wfx {
             return Exec::Nothing;
         }
         match p.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-            [AVAILABLE, name] => {
+            [AVAILABLE, name, BUILD] => {
                 let Some(pl) = view::plugin(name) else { return Exec::Error(format!("{name} is not in the buckets any more")) };
                 match build(&pl, &mut progress()) {
-                    Ok(zip) => Exec::Go(zip.display().to_string()),
+                    Ok(zip) => Exec::Open(format!("{}\\", zip.display())),
                     Err(e) if e == "cancelled" => Exec::Nothing,
                     Err(e) => Exec::Error(e),
                 }
             }
+            [AVAILABLE, _, _] => if view::local_file(path).is_some() { Exec::Yourself } else { Exec::Nothing },
             [INSTALLED, name] => {
                 let list = crate::installed::list().unwrap_or_default();
                 match list.iter().find(|i| format!("{}.{}", i.name, i.kind).eq_ignore_ascii_case(name)) {
-                    Some(i) => Exec::Go(crate::installed::expand(&i.path).parent().map(|d| format!("{}\\", d.display())).unwrap_or_default()),
+                    Some(i) => match crate::installed::expand(&i.path).parent() {
+                        Some(d) => Exec::Open(format!("{}\\", d.display())),
+                        None => Exec::Nothing,
+                    },
                     None => Exec::Nothing,
                 }
             }
@@ -920,10 +979,76 @@ mod wfx {
         }
     }
 
+    /// Tells Total Commander to open `path` in the active panel, as its own `cd` does: WM_COPYDATA "CD" with the
+    /// "S" (source panel) option. A plugin zip opened this way gets Total Commander's install question. It is
+    /// sent from a short thread: Total Commander handles it after FsExecuteFileW returned, not inside the call.
+    /// (Returning the zip path with FS_EXEC_SYMLINK did nothing.)
+    fn open_in_tc(main_win: isize, path: &str) {
+        use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
+        use windows_sys::Win32::System::LibraryLoader::{
+            FreeLibraryAndExitThread, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW,
+        };
+        use windows_sys::Win32::System::Threading::CreateThread;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+
+        struct Job {
+            tc: isize,
+            data: Vec<u8>,
+            module: HMODULE,
+        }
+        #[repr(C)]
+        struct CopyData {
+            dw_data: usize,
+            cb_data: u32,
+            lp_data: *const u8,
+        }
+        unsafe extern "system" fn send(param: *mut c_void) -> u32 {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COPYDATA};
+            // SAFETY: `param` is the Box<Job> leaked by open_in_tc, owned by this thread now.
+            let job = unsafe { Box::from_raw(param.cast::<Job>()) };
+            let cds = CopyData { dw_data: b'C' as usize + 256 * b'D' as usize, cb_data: job.data.len() as u32, lp_data: job.data.as_ptr() };
+            let mut result = 0usize;
+            // SAFETY: plain window message; cds and its data live until the call returns.
+            unsafe { SendMessageTimeoutW(job.tc as _, WM_COPYDATA, 0, &cds as *const CopyData as isize, SMTO_ABORTIFHUNG, 30_000, &mut result) };
+            let module = job.module;
+            drop(job);
+            // SAFETY: drops the reference open_in_tc took, so the DLL outlives this thread's last instruction.
+            unsafe { FreeLibraryAndExitThread(module, 0) }
+        }
+
+        // SAFETY: plain Win32 calls; the Job box goes to the thread, or is freed here when it does not start.
+        unsafe {
+            let tc = GetAncestor(main_win as _, GA_ROOT) as isize;
+            let tc = if tc == 0 { main_win } else { tc };
+            // "left\rright\0options\0": an ASCII path as is, others as UTF-8 with a BOM
+            let mut data: Vec<u8> = if path.is_ascii() { Vec::new() } else { vec![0xEF, 0xBB, 0xBF] };
+            data.extend_from_slice(path.as_bytes());
+            data.extend_from_slice(b"\r\0S\0");
+            let mut module: HMODULE = std::ptr::null_mut();
+            if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, open_in_tc as *const u16, &mut module) == 0 {
+                return;
+            }
+            let job = Box::into_raw(Box::new(Job { tc, data, module }));
+            let h = CreateThread(std::ptr::null(), 0, Some(send), job.cast(), 0, std::ptr::null_mut());
+            if h.is_null() {
+                drop(Box::from_raw(job));
+                FreeLibrary(module);
+            } else {
+                windows_sys::Win32::Foundation::CloseHandle(h);
+            }
+        }
+    }
+
     #[unsafe(no_mangle)]
-    pub extern "system" fn FsExecuteFileW(_main_win: isize, remote: *mut u16, verb: *const u16) -> c_int {
+    pub extern "system" fn FsExecuteFileW(main_win: isize, remote: *mut u16, verb: *const u16) -> c_int {
         catch_unwind(|| match execute(&wide_str(remote), &wide_str(verb)) {
             Exec::Nothing => FS_EXEC_OK,
+            Exec::Yourself => FS_EXEC_YOURSELF,
+            Exec::Open(path) => {
+                crate::log::line("info>", &format!("asking Total Commander to open {path}"));
+                open_in_tc(main_win, &path);
+                FS_EXEC_OK
+            }
             Exec::Go(target) => {
                 let w = wide_z(&target);
                 // SAFETY: TC's RemoteName buffer holds MAX_PATH characters.
@@ -939,10 +1064,19 @@ mod wfx {
         .unwrap_or(FS_EXEC_ERROR)
     }
 
-    /// F3 / F5: the readme of an available plugin, or what an entry is.
+    /// F3 / F5 / Enter: a plugin's source or readme (the real file), or what an entry is.
     pub fn get_file(remote: &str, local: &str) -> c_int {
-        let Some(text) = view::text_of(remote) else { return FS_FILE_NOTFOUND };
-        match std::fs::write(local, text) {
+        let bytes = match view::local_file(remote) {
+            Some(f) => match std::fs::read(f) {
+                Ok(b) => b,
+                Err(_) => return FS_FILE_NOTFOUND,
+            },
+            None => match view::text_of(remote) {
+                Some(t) => t.into_bytes(),
+                None => return FS_FILE_NOTFOUND,
+            },
+        };
+        match std::fs::write(local, bytes) {
             Ok(()) => FS_FILE_OK,
             Err(_) => FS_FILE_WRITEERROR,
         }
@@ -1119,6 +1253,9 @@ mod live {
         let zip = wfx::build(&p, &mut go).expect("rbang build");
         println!("built {} in {:.1}s", zip.display(), t.elapsed().as_secs_f64());
         assert!(zip.is_file());
-        assert!(view::text_of("\\Available\\linktarget.wdx").unwrap().contains("linktarget"));
+        let inside: Vec<String> = view::plugin_entries("linktarget.wdx").into_iter().map(|e| e.name).collect();
+        assert_eq!(inside, [crate::BUILD, "linktarget.rs", "readme.md"]);
+        assert!(view::text_of(&format!("\\Available\\linktarget.wdx\\{}", crate::BUILD)).unwrap().contains("rbang build"));
+        assert!(view::local_file("\\Available\\linktarget.wdx\\linktarget.rs").is_some_and(|f| f.is_file()));
     }
 }

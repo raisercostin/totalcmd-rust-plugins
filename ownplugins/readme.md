@@ -5,9 +5,13 @@ manager builds them on your PC with rbang and hands the zip to Total Commander's
 `ownplugins` in Network Neighborhood (`\\\ownplugins`).
 
 - **Available**: every plugin of every bucket, with its type (`.wfx`, `.wdx`, `.wlx`, `.wcx`), version, the version
-  you have installed, and what it does. **F3** shows its readme. **Enter** builds it (`rbang build`, in Total
-  Commander's progress dialog with Cancel; the first build of a plugin takes a few minutes, later ones seconds) and
-  opens the built zip: Total Commander asks to install or update it, as when you press Enter on a plugin zip.
+  you have installed, and what it does. Each plugin is a folder holding:
+  - `Build with rbang and install`: **Enter** builds the plugin on your PC (`rbang build`, in Total Commander's
+    progress dialog with Cancel; the first build of a plugin takes a few minutes, later ones seconds). Total
+    Commander then opens the built zip and asks whether to install or update it, as when you press Enter on a plugin
+    zip. **F3** explains these steps.
+  - `<name>.rs`: the source. The plugin is built from this script alone. Enter or F3 to read it.
+  - `readme.md`: how to use the plugin.
 - **Installed**: the plugins Total Commander has (from `wincmd.ini`), with their version when their folder has a
   `pluginst.inf`. Enter opens the plugin's folder.
 - **Buckets**: the git repos it reads. Default:
