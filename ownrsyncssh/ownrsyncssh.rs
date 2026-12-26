@@ -1,5 +1,5 @@
 //DESCRIPTION browse ssh hosts with instant folder sizes (gdu or du in the background) and rsync copies; Total Commander file-system plugin
-//DEPS serde_json:1 windows-sys:0.59:Win32_Foundation,Win32_Storage_FileSystem,Win32_System_LibraryLoader,Win32_UI_WindowsAndMessaging
+//DEPS serde_json:1 windows-sys:0.59:Win32_Foundation,Win32_Security,Win32_Storage_FileSystem,Win32_System_LibraryLoader,Win32_System_Threading,Win32_UI_WindowsAndMessaging
 //ICON <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
 //ICON <rect x="3" y="3" width="26" height="9" rx="2" fill="#25313d"/>
 //ICON <rect x="3" y="14" width="26" height="9" rx="2" fill="#25313d"/>
@@ -216,6 +216,19 @@ mod tclog {
         }
     }
 
+    /// Unloading: the window gets its own procedure back and closes; nothing of this DLL is called after.
+    pub fn close_window() {
+        let h = WINDOW.swap(0, Ordering::SeqCst);
+        if h == 0 {
+            return;
+        }
+        // SAFETY: the STATIC procedure it had; WM_CLOSE then destroys it on its own thread
+        unsafe {
+            SetWindowLongPtrW(h as HWND, GWLP_WNDPROC, OLD_PROC.load(Ordering::SeqCst));
+            PostMessageW(h as HWND, 0x0010, 0, 0);
+        }
+    }
+
     fn wake() {
         let h = WINDOW.load(Ordering::SeqCst);
         if h != 0 {
@@ -304,6 +317,132 @@ mod tclog {
             }
             assert_eq!(*SEEN.lock().unwrap(), ["call> du -b /x"]);
         }
+    }
+}
+
+/// Unloading. Removing the plugin makes Total Commander unload the DLL; any thread still in its code (ssh readers,
+/// background size runs, a call of Total Commander's own) then crashes Total Commander. So the plugin holds one
+/// extra reference to itself while it works, and when Total Commander says it unloads the plugin
+/// (FsContentPluginUnloading) it stops everything: no new work, its processes killed, its threads joined, the
+/// hidden window handed back. Only then it lets go of that reference and the DLL really unloads. If something
+/// does not stop in time, the reference stays: the DLL stays loaded until Total Commander exits (safe).
+mod lifetime {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, HMODULE};
+    use windows_sys::Win32::System::LibraryLoader::{FreeLibraryAndExitThread, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW};
+    use windows_sys::Win32::System::Threading::{CreateThread, OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+
+    pub static STOPPING: AtomicBool = AtomicBool::new(false);
+    static HELD: Mutex<Option<usize>> = Mutex::new(None);
+    static THREADS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+    static PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    /// Total Commander's own threads inside the plugin (Size column, copies).
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn stopping() -> bool {
+        STOPPING.load(Ordering::SeqCst)
+    }
+
+    /// One reference more to this DLL, taken once (FsInit).
+    pub fn hold() {
+        let mut held = HELD.lock().unwrap();
+        if held.is_some() {
+            return;
+        }
+        let mut module: HMODULE = std::ptr::null_mut();
+        // SAFETY: without the UNCHANGED_REFCOUNT flag this adds a reference to the module holding this function.
+        if unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, hold as *const u16, &mut module) } != 0 {
+            *held = Some(module as usize);
+            STOPPING.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// A plugin thread: joined before the DLL unloads.
+    pub fn spawn(f: impl FnOnce() + Send + 'static) {
+        let mut threads = THREADS.lock().unwrap();
+        threads.retain(|t| !t.is_finished());
+        threads.push(std::thread::spawn(f));
+    }
+
+    pub fn track(pid: u32) {
+        PIDS.lock().unwrap().push(pid);
+    }
+
+    pub fn untrack(pid: u32) {
+        PIDS.lock().unwrap().retain(|&p| p != pid);
+    }
+
+    fn kill_all() {
+        for pid in PIDS.lock().unwrap().clone() {
+            // SAFETY: plain process handle calls on a child this plugin started.
+            unsafe {
+                let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+                if !h.is_null() {
+                    TerminateProcess(h, 1);
+                    CloseHandle(h);
+                }
+            }
+        }
+    }
+
+    /// Marks a call of Total Commander's that may stay inside the plugin for long.
+    pub struct Call;
+
+    impl Call {
+        pub fn enter() -> Call {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Call
+        }
+    }
+
+    impl Drop for Call {
+        fn drop(&mut self) {
+            CALLS.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    unsafe extern "system" fn release(module: *mut core::ffi::c_void) -> u32 {
+        // the last code of this DLL that runs: FreeLibraryAndExitThread never returns here
+        unsafe { FreeLibraryAndExitThread(module as HMODULE, 0) }
+    }
+
+    /// Stops everything; true when the DLL may unload (and lets go of the extra reference).
+    pub fn unloading() -> bool {
+        STOPPING.store(true, Ordering::SeqCst);
+        crate::sizes::STOP.fetch_add(1, Ordering::SeqCst);
+        crate::sizes::forget_queue();
+        crate::session::forget_all();
+        let started = Instant::now();
+        let until = started + Duration::from_secs(5);
+        loop {
+            kill_all();
+            let threads_done = THREADS.lock().unwrap().iter().all(|t| t.is_finished());
+            if threads_done && CALLS.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            if Instant::now() > until {
+                crate::log::line("warn>", "unloading: something is still running; the plugin stays loaded until Total Commander exits");
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for t in std::mem::take(&mut *THREADS.lock().unwrap()) {
+            let _ = t.join(); // finished: the OS thread is gone after this
+        }
+        crate::tclog::close_window();
+        crate::log::line("info>", &format!("unloading: stopped everything in {:.2}s, the plugin can unload", started.elapsed().as_secs_f64()));
+        let Some(module) = HELD.lock().unwrap().take() else { return true };
+        // SAFETY: a thread of its own drops the reference, so no code of this DLL runs after it is freed.
+        let t = unsafe { CreateThread(std::ptr::null(), 0, Some(release), module as *const core::ffi::c_void, 0, std::ptr::null_mut()) };
+        if t.is_null() {
+            unsafe { FreeLibrary(module as HMODULE) }; // Total Commander still holds its own reference here
+        } else {
+            unsafe { CloseHandle(t) };
+        }
+        true
     }
 }
 
@@ -543,6 +682,7 @@ mod session {
         fn drop(&mut self) {
             let _ = self.child.kill();
             let _ = self.child.wait();
+            crate::lifetime::untrack(self.child.id());
         }
     }
 
@@ -556,10 +696,11 @@ mod session {
                 .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("cannot start {}: {e}", tools::ssh_exe().display()))?;
+            crate::lifetime::track(child.id());
             let err = Arc::new(Mutex::new(Vec::new()));
             let stderr = child.stderr.take().unwrap();
             let sink = err.clone();
-            std::thread::spawn(move || {
+            crate::lifetime::spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     let mut v = sink.lock().unwrap();
                     v.push(line);
@@ -573,7 +714,7 @@ mod session {
             let stdin = child.stdin.take().unwrap();
             let mut stdout = child.stdout.take().unwrap();
             let (tx, out) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
+            crate::lifetime::spawn(move || {
                 let mut chunk = vec![0u8; 256 * 1024];
                 while let Ok(n) = stdout.read(&mut chunk) {
                     if n == 0 || tx.send(chunk[..n].to_vec()).is_err() {
@@ -750,6 +891,9 @@ mod session {
     }
 
     fn get(host: &str) -> Result<Arc<Mutex<Session>>, String> {
+        if crate::lifetime::stopping() {
+            return Err("the plugin is unloading".into());
+        }
         if let Some(s) = SESSIONS.lock().unwrap().get_or_insert_with(HashMap::new).get(host) {
             return Ok(s.clone());
         }
@@ -771,6 +915,12 @@ mod session {
 
     pub fn forget(host: &str) {
         SESSIONS.lock().unwrap().get_or_insert_with(HashMap::new).remove(host);
+    }
+
+    /// Unloading: every connection closes (those in use are killed by the caller of this).
+    pub fn forget_all() {
+        let all = SESSIONS.lock().unwrap().take();
+        drop(all);
     }
 
     /// Runs `f` on the host's session; a broken connection is reopened once.
@@ -1009,6 +1159,9 @@ mod sizes {
     /// Measures `dir` and all folders under it in the background. Each folder gets its own run, so a long one
     /// (a whole volume) never holds up the folder being looked at; the newest request goes first.
     pub fn refresh(host: &str, dir: &str) {
+        if crate::lifetime::stopping() {
+            return;
+        }
         let mut j = JOBS.lock().unwrap();
         if pending(&j, host, dir) {
             return;
@@ -1018,7 +1171,7 @@ mod sizes {
             let next = j.queued.pop().unwrap();
             j.running.push(next.clone());
             drop(j);
-            std::thread::spawn(move || worker(next));
+            crate::lifetime::spawn(move || worker(next));
         }
     }
 
@@ -1028,6 +1181,9 @@ mod sizes {
             let mut j = JOBS.lock().unwrap();
             j.running.retain(|r| r != &next);
             DONE.notify_all();
+            if crate::lifetime::stopping() {
+                return;
+            }
             match j.queued.pop() {
                 Some(n) => {
                     j.running.push(n.clone());
@@ -1036,6 +1192,12 @@ mod sizes {
                 None => return,
             }
         }
+    }
+
+    /// Unloading: nothing more starts.
+    pub fn forget_queue() {
+        JOBS.lock().unwrap().queued.clear();
+        DONE.notify_all();
     }
 
     /// Waits until `dir` is measured (at most two minutes); false when Total Commander asked to stop waiting.
@@ -1115,7 +1277,19 @@ mod sizes {
     fn job(host: &str, dir: &str) {
         let started = std::time::Instant::now();
         crate::log::host(host, "call>", &format!("in the background: {}", script(dir)));
-        let out = crate::tools::ssh(host).arg(format!("sh -c {}", q(&script(dir)))).stdin(std::process::Stdio::null()).output();
+        let child = crate::tools::ssh(host)
+            .arg(format!("sh -c {}", q(&script(dir))))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let out = child.and_then(|c| {
+            let pid = c.id();
+            crate::lifetime::track(pid);
+            let o = c.wait_with_output();
+            crate::lifetime::untrack(pid);
+            o
+        });
         let result = out.map_err(|e| e.to_string()).and_then(|o| parse(&String::from_utf8_lossy(&o.stdout)));
         match result {
             Ok(found) => {
@@ -1805,6 +1979,7 @@ mod copy {
             Ok(ch) => ch,
             Err(e) => return End::Failed(format!("cannot start {}: {e}", exe.display())),
         };
+        crate::lifetime::track(child.id());
         let mut stderr = child.stderr.take().unwrap();
         let errors = std::thread::spawn(move || {
             let mut s = String::new();
@@ -1835,6 +2010,7 @@ mod copy {
             }
         }
         let status = child.wait();
+        crate::lifetime::untrack(child.id());
         let errors = errors.join().unwrap_or_default();
         if aborted {
             return End::Aborted; // --partial keeps what arrived: the next copy continues from it
@@ -2031,19 +2207,15 @@ mod wfx {
         *REQUEST.lock().unwrap() = request;
         *crate::tclog::PROC.lock().unwrap() = log.map(|l| (plugin_nr, l));
         *crate::tclog::MAIN.lock().unwrap() = Some(std::thread::current().id());
-        pin();
+        crate::lifetime::hold();
         crate::tclog::init_window();
         0
     }
 
-    /// Keeps the DLL loaded until Total Commander exits. Removing the plugin in Total Commander unloads it, but its
-    /// threads (ssh readers, background size runs) and the hidden log window would still run its code: Total
-    /// Commander crashed (access violation in an unloaded module). A pinned DLL ignores FreeLibrary.
-    pub fn pin() {
-        use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW};
-        let mut module = std::ptr::null_mut();
-        // SAFETY: pins the module that contains this function; the handle is not used.
-        unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, pin as *const u16, &mut module) };
+    /// Total Commander unloads the plugin next (removed in the plugin settings, or Total Commander exits).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsContentPluginUnloading() {
+        let _ = catch_unwind(crate::lifetime::unloading);
     }
 
     fn disconnect(root: &str) -> bool {
@@ -2068,7 +2240,7 @@ mod wfx {
     #[unsafe(no_mangle)]
     pub extern "system" fn FsInit(plugin_nr: c_int, _progress: *const c_void, _log: *const c_void, _request: *const c_void) -> c_int {
         PLUGIN.lock().unwrap().0 = plugin_nr;
-        pin();
+        crate::lifetime::hold();
         0
     }
 
@@ -2284,6 +2456,7 @@ mod wfx {
     #[unsafe(no_mangle)]
     pub extern "system" fn FsGetFileW(remote: *const u16, local: *const u16, copy_flags: c_int, _info: *const c_void) -> c_int {
         catch_unwind(|| {
+            let _inside = crate::lifetime::Call::enter();
             let (nr, proc_) = *PLUGIN.lock().unwrap();
             let mut progress = |percent: u64| -> bool {
                 let Some(p) = proc_ else { return true };
@@ -2650,6 +2823,7 @@ mod wfx {
         if field < 0 || field as usize >= FIELDS.len() || value.is_null() {
             return FT_FIELDEMPTY;
         }
+        let _inside = crate::lifetime::Call::enter();
         crate::tclog::flush();
         match size_value(path, field as usize, flags & CONTENT_DELAYIFSLOW != 0) {
             Value::Delayed => FT_DELAYED,
@@ -2940,24 +3114,40 @@ mod live {
         let _ = std::fs::remove_file(ini);
     }
 
-    /// Like Total Commander removing the plugin: load the built DLL, start it, unload it. It must stay loaded (its
-    /// threads and hidden window still run its code). Build first: `rbang build ownrsyncssh.rs`.
+    /// Like Total Commander removing the plugin: load the built DLL, start it and open a connection (its threads
+    /// and ssh run), unload it. A plain FreeLibrary leaves it loaded; after FsContentPluginUnloading everything has
+    /// stopped and the DLL is gone. Build first: `rbang build ownrsyncssh.rs`.
     #[test]
     #[ignore]
-    fn removing_the_plugin_leaves_its_code_loaded() {
+    fn removing_the_plugin_stops_everything_then_unloads() {
         use windows_sys::Win32::Foundation::FreeLibrary;
         use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
         let dll = std::path::Path::new(file!()).with_extension("wfx64");
         assert!(dll.exists(), "build first: {}", dll.display());
         let w: Vec<u16> = dll.display().to_string().encode_utf16().chain(Some(0)).collect();
+        let root: Vec<u16> = format!("\\{}", host()).encode_utf16().chain(Some(0)).collect();
         unsafe {
             let m = LoadLibraryW(w.as_ptr());
             assert!(!m.is_null(), "load {}", dll.display());
-            let init = GetProcAddress(m, c"FsInitW".as_ptr().cast()).expect("FsInitW");
-            let init: extern "system" fn(i32, usize, usize, usize) -> i32 = std::mem::transmute(init);
+            let init: extern "system" fn(i32, usize, usize, usize) -> i32 = std::mem::transmute(GetProcAddress(m, c"FsInitW".as_ptr().cast()).expect("FsInitW"));
+            let find: extern "system" fn(*const u16, *mut u8) -> isize = std::mem::transmute(GetProcAddress(m, c"FsFindFirstW".as_ptr().cast()).expect("FsFindFirstW"));
+            let close: extern "system" fn(isize) -> i32 = std::mem::transmute(GetProcAddress(m, c"FsFindClose".as_ptr().cast()).expect("FsFindClose"));
+            let unloading: extern "system" fn() = std::mem::transmute(GetProcAddress(m, c"FsContentPluginUnloading".as_ptr().cast()).expect("FsContentPluginUnloading"));
             assert_eq!(init(7, 0, 0, 0), 0);
+            let mut data = vec![0u8; 1024];
+            let h = find(root.as_ptr(), data.as_mut_ptr());
+            assert!(h != -1, "list the host root");
+            close(h);
             FreeLibrary(m);
-            assert!(!GetModuleHandleW(w.as_ptr()).is_null(), "the DLL was unloaded: removing the plugin would crash Total Commander");
+            assert!(!GetModuleHandleW(w.as_ptr()).is_null(), "unloaded while its threads run: Total Commander would crash");
+            let t = std::time::Instant::now();
+            unloading();
+            let stopped = t.elapsed().as_secs_f64();
+            while !GetModuleHandleW(w.as_ptr()).is_null() && t.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            println!("stopped in {stopped:.2}s, unloaded after {:.2}s", t.elapsed().as_secs_f64());
+            assert!(GetModuleHandleW(w.as_ptr()).is_null(), "still loaded after FsContentPluginUnloading");
         }
     }
 }
