@@ -10,6 +10,8 @@ Network Neighborhood (`\\\`). It changes nothing on your servers until you allow
 - **Size column**: folders show their size straight away, using the last value measured. When that value is older
   than 15 minutes, a background run measures it again on the server with **gdu** if the server has it, else
   `du -b`, else `du -k`. One run covers every subfolder of the folder you are in. Values are kept between sessions.
+  The column reads like `1.50 GB` and sorts by size. Hard links count once, as in `du`: two names for one 100 GB
+  file show 100 GB each, their folder 100 GB.
 - **Space / F5 / search on folders**: Total Commander normally lists a folder tree one folder at a time (one round
   trip each: that is why Secure FTP is slow). ownrsyncssh fetches the whole tree with one `find` and answers from
   memory. On a Synology home with 245,000 folders and 1.6 million entries this takes 2m20s instead of 245,000 round
@@ -19,7 +21,10 @@ Network Neighborhood (`\\\`). It changes nothing on your servers until you allow
   server refuses rsync (Synology outside the shared folders), the copy falls back to ssh.
 - **Never freezes Total Commander for long**: a wait over half a second shows Total Commander's progress dialog
   with Cancel (as Secure FTP does while connecting). Connecting gives up after 5 s, a silent server after 20 s, and a
-  host that just failed answers at once with its error for the next 30 s.
+  host that just failed answers at once with its error for the next 30 s. Total Commander's window never waits for
+  a folder size: one still being measured shows empty until it is known.
+- **Safe to remove**: removing the plugin in Total Commander stops its ssh/rsync processes and threads first, then
+  it unloads (if something does not stop within 5 s it stays loaded until Total Commander exits).
 - **Connection log**: like Secure FTP, the FTP bar above the panels shows each command the plugin runs (`find`,
   `du`/`gdu`, `rsync`, `head`) the moment it starts, background size runs included, then its result and duration;
   Disconnect closes the host's ssh connection.
@@ -39,8 +44,12 @@ Network Neighborhood (`\\\`). It changes nothing on your servers until you allow
 Open `ownrsyncssh.zip` in Total Commander (Enter on it) and accept; 64-bit Total Commander. Needs the MSYS2 rsync +
 ssh bundle (`scoopix install main/rsync`, or scoop `rsync-msys2`).
 
-To see folder sizes: the plugin brings a default column view (Size, Date). If your panel uses another view, right
-click the column header and choose the plugin's view, or add the column `ownrsyncssh.Size`.
+To see folder sizes: the plugin brings a default column view (Size, Total, Date): Size is Total Commander's own
+(Space fills it for folders), Total is the plugin's measured size. If your panel uses another view, right click the
+column header and choose the plugin's view, or add the column `ownrsyncssh.Size`.
+
+Formerly `rsyncfs` (shown as `rsync ssh`): remove that one in the plugin settings, then install this zip. Saved
+paths under `\\\rsync ssh\` become `\\\ownrsyncssh\`.
 
 ## Settings
 
