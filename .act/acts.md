@@ -1,6 +1,6 @@
 # Acts
 
-- [ ] `act01` rsync plugin: browse and copy with rsync (daemon rsync:// modules or over ssh), delta copies, from Total Commander #doing/actor01 #lease-start/1798224763 #lease-duration/PT1H #status/doing
+- [ ] `act01` ownrsyncssh: browse ssh hosts and copy with rsync (also rsync:// daemon modules), fast folder sizes, from Total Commander #doing/actor01 #lease-start/1798224763 #lease-duration/PT1H #status/doing
   - [ ] `act13` ownrsyncssh: gdu sizes count hard-linked files once, as du does #status/open
   - [x] `act12` ownrsyncssh: no freezes, live command log, Total sorts by size, removing the plugin unloads cleanly #status/closed
   - [x] `act11` ownrsyncssh: rename the plugin and its Network Neighborhood name to ownrsyncssh #status/closed
@@ -13,6 +13,7 @@
   - [ ] `act05` SQLiteFreeViewer grid: table dropdown, query box, record view, info page, copy as TSV, search, status bar, rowid paging #status/open
   - [ ] `act04` SQLiteFreeViewer: read-only lister with a current bundled SQLite; detects by header #status/open
 - [x] `act03` one project for all Total Commander Rust plugins: merge linktarget, idevicefs, plistview with history into totalcmd-plugins, one folder per plugin, shared readme and acts #status/closed
+- [ ] `act14` plugin manager plugin: folders Available, Installed, Buckets in Network Neighborhood; builds bucket plugins with rbang and opens their zip to install #status/open
 
 ## Authors
 - actor01 Local/User #actor/actor01
@@ -23,6 +24,7 @@
 - 2026-12-06T18:43:30+02 #actor/actor01 created title="rsync plugin: browse and copy with rsync (daemon rsync:// modules or over ssh), delta copies, from Total Commander"
 - 2026-12-25T20:52:43+02 #actor/actor01 started duration="PT1H" expires-unix="1798228363"
 - 2026-12-25T20:52:43+02 #actor/actor01 added content="act01-rsync-plugin-browse-and-copy-with-rsync-daemon-r.md"
+- 2026-12-26T14:03:02+02 #actor/actor01 updated title="ownrsyncssh: browse ssh hosts and copy with rsync (also rsync:// daemon modules), fast folder sizes, from Total Commander"
 
 ### act02
 - 2026-12-06T18:43:30+02 #actor/actor01 created title="sqlite plugin for SQLite 3 databases (sms.db, Manifest.db, *.sqlitedb): lister with schema, tables and rows; maybe a file system view with tables as folders and rows as CSV"
@@ -80,6 +82,11 @@
 - 2026-12-26T13:43:51+02 #actor/actor01 created title="ownrsyncssh: gdu sizes count hard-linked files once, as du does"
 - 2026-12-26T13:43:51+02 #actor/actor01 moved parent="act01"
 
+### act14
+- 2026-12-26T14:03:01+02 #actor/actor01 created title="plugin manager plugin: \\\\<name> with Available, Installed, Buckets; builds bucket plugins with rbang and opens their zip to install"
+- 2026-12-26T14:03:19+02 #actor/actor01 updated title="plugin manager plugin: \\\\<name> with Available, Installed, Buckets; builds bucket plugins with rbang and opens their zip to install"
+- 2026-12-26T14:03:26+02 #actor/actor01 updated title="plugin manager plugin: folders Available, Installed, Buckets in Network Neighborhood; builds bucket plugins with rbang and opens their zip to install"
+
 ## Graph
 
 | Relation | From | To |
@@ -97,7 +104,7 @@
 
 ```mermaid
 flowchart LR
-  act01["act01 rsync plugin: browse and copy with rsync (daemon rsync:// modules or over ssh), delta copies, from Total Commander"]
+  act01["act01 ownrsyncssh: browse ssh hosts and copy with rsync (also rsync:// daemon modules), fast folder sizes, from Total Commander"]
   act02["act02 sqlite plugin for SQLite 3 databases (sms.db, Manifest.db, *.sqlitedb): lister with schema, tables and rows; maybe a file system view with tables as folders and rows as CSV"]
   act04["act04 SQLiteFreeViewer: read-only lister with a current bundled SQLite; detects by header"]
   act05["act05 SQLiteFreeViewer grid: table dropdown, query box, record view, info page, copy as TSV, search, status bar, rowid paging"]
