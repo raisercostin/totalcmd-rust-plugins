@@ -346,8 +346,13 @@ mod bucket {
         }
         let git = crate::run::find("git", "OWNPLUGINS_GIT").ok_or("git is not on PATH (needed to fetch buckets); install Git for Windows")?;
         let ran = if dir.join(".git").is_dir() {
+            // a shallow clone cannot fast-forward once the remote has new commits ("Not possible to
+            // fast-forward"): fetch the newest commit alone and move the clone to it. The clone is a cache:
+            // nobody commits in it, and reset --hard keeps the untracked build outputs.
             let d = dir.display().to_string();
-            crate::run::run(&git, &["-C", &d, "pull", "--ff-only", "--depth", "1"], None, &format!("Updating bucket {}", name(url)), progress)?
+            let what = format!("Updating bucket {}", name(url));
+            let fetched = crate::run::run(&git, &["-C", &d, "fetch", "--depth", "1", "origin"], None, &what, &mut *progress)?;
+            if fetched.ok { crate::run::run(&git, &["-C", &d, "reset", "--hard", "FETCH_HEAD"], None, &what, progress)? } else { fetched }
         } else {
             std::fs::create_dir_all(dir.parent().unwrap()).map_err(|e| e.to_string())?;
             let d = dir.display().to_string();
