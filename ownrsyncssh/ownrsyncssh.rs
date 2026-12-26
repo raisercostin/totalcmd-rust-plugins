@@ -2926,7 +2926,7 @@ mod wfx {
         fn root_name_is_written_and_terminated() {
             let mut buf = [1 as c_char; 8];
             FsGetDefRootName(buf.as_mut_ptr(), 8);
-            assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), "rsync s");
+            assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), "ownrsyn");
         }
 
         #[test]
