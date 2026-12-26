@@ -43,7 +43,7 @@ fn full_version() -> &'static str {
     option_env!("SCRIPT_VERSION").unwrap_or(VERSION)
 }
 
-pub const ROOT_NAME: &str = "rsync ssh";
+pub const ROOT_NAME: &str = "ownrsyncssh";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {

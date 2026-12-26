@@ -1,6 +1,6 @@
 # ownrsyncssh
 
-Total Commander file-system plugin for your ssh hosts, with **fast folder sizes**. Shows up as `rsync ssh` in
+Total Commander file-system plugin for your ssh hosts, with **fast folder sizes**. Shows up as `ownrsyncssh` in
 Network Neighborhood (`\\\`). It changes nothing on your servers until you allow deleting or renaming in
 `_Settings`.
 
