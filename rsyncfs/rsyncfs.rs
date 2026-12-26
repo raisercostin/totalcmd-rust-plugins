@@ -148,7 +148,41 @@ mod tclog {
     const DETAILS: c_int = 3;
     const IMPORTANT_ERROR: c_int = 6;
 
+    /// The thread Total Commander initialised the plugin on (its main window's thread).
+    pub static MAIN: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+    /// Lines from other threads (background size runs), shown the next time the main thread calls the plugin.
+    static LATER: Mutex<Vec<(c_int, String)>> = Mutex::new(Vec::new());
+
+    pub fn on_main_thread() -> bool {
+        *MAIN.lock().unwrap() == Some(std::thread::current().id())
+    }
+
+    /// Total Commander's log callback works through its main window: called from another thread while the main
+    /// thread waits for the plugin, both wait for ever. So only the main thread calls it.
     fn send(kind: c_int, text: &str) {
+        if !on_main_thread() {
+            let mut l = LATER.lock().unwrap();
+            if l.len() < 1000 {
+                l.push((kind, text.to_string()));
+            }
+            return;
+        }
+        flush();
+        call(kind, text);
+    }
+
+    /// Shows the lines queued by other threads; on the main thread only.
+    pub fn flush() {
+        if !on_main_thread() {
+            return;
+        }
+        let queued = std::mem::take(&mut *LATER.lock().unwrap());
+        for (kind, text) in queued {
+            call(kind, &text);
+        }
+    }
+
+    fn call(kind: c_int, text: &str) {
         // the callback is copied out: no lock is held while Total Commander runs it
         let p = *PROC.lock().unwrap();
         if let Some((nr, f)) = p {
@@ -932,6 +966,11 @@ mod sizes {
         true
     }
 
+    /// /proc, /sys, /dev, /run: no sizes worth measuring.
+    pub fn virtual_fs(dir: &str) -> bool {
+        ["/proc", "/sys", "/dev", "/run"].iter().any(|v| paths::under(dir, v))
+    }
+
     /// gdu when the server has it, else du in bytes, else du in KiB. The root skips the virtual file systems.
     pub fn script(dir: &str) -> String {
         let du = if dir == "/" {
@@ -1057,6 +1096,7 @@ mod sizes {
             let s = script("/volume1/x y");
             assert!(s.contains("gdu -n -p -o - '/volume1/x y'") && s.contains("$DU '/volume1/x y'"));
             assert!(script("/").contains("/proc|/sys|/dev|/run"));
+            assert!(virtual_fs("/proc") && virtual_fs("/sys/kernel") && !virtual_fs("/procs") && !virtual_fs("/volume1"));
         }
     }
 }
@@ -1421,6 +1461,7 @@ mod wfx {
                 Err(e) => vec![Entry::message(&e)],
             };
         };
+        crate::tclog::flush();
         let (nr, progress) = *PLUGIN.lock().unwrap();
         let result = crate::waiting::with(nr, progress, format!("Listing {dir}"), || {
             prefetch::list(&host, &dir).unwrap_or_else(|| remote::list(&host, &dir))
@@ -1465,6 +1506,7 @@ mod wfx {
     pub extern "system" fn FsInitW(plugin_nr: c_int, progress: Option<ProgressProcW>, log: Option<crate::tclog::LogProcW>, _request: *const c_void) -> c_int {
         *PLUGIN.lock().unwrap() = (plugin_nr, progress);
         *crate::tclog::PROC.lock().unwrap() = log.map(|l| (plugin_nr, l));
+        *crate::tclog::MAIN.lock().unwrap() = Some(std::thread::current().id());
         0
     }
 
@@ -1740,7 +1782,7 @@ mod wfx {
     /// The size of a file (from its listing) or a folder (measured on the server, refreshed in the background).
     pub fn size_value(path: &str, field: usize, may_delay: bool) -> Value {
         let Some((host, remote)) = paths::split(path) else { return Value::Empty };
-        if remote == "/" || is_message(path) {
+        if remote == "/" || is_message(path) || sizes::virtual_fs(&remote) {
             return Value::Empty;
         }
         let entry = known(&host, &remote);
@@ -1761,6 +1803,9 @@ mod wfx {
         sizes::refresh(&host, &job);
         if may_delay {
             return Value::Delayed; // Total Commander asks again from a background thread
+        }
+        if crate::tclog::on_main_thread() {
+            return Value::Empty; // never hold up Total Commander's window (sorting asks here): shown next time
         }
         crate::log::line("dbug>", &format!("Size column waits for {host}:{job}"));
         if !sizes::wait(&host, &job) {
@@ -1785,6 +1830,7 @@ mod wfx {
         if field < 0 || field as usize >= FIELDS.len() || value.is_null() {
             return FT_FIELDEMPTY;
         }
+        crate::tclog::flush();
         match size_value(path, field as usize, flags & CONTENT_DELAYIFSLOW != 0) {
             Value::Delayed => FT_DELAYED,
             Value::Empty => FT_FIELDEMPTY,
