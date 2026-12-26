@@ -1,7 +1,8 @@
 # rsyncfs
 
 Total Commander file-system plugin for your ssh hosts, with **fast folder sizes**. Shows up as `rsync ssh` in
-Network Neighborhood (`\\\`). Read-only: it never changes anything on the server.
+Network Neighborhood (`\\\`). It changes nothing on your servers until you allow deleting or renaming in
+`_Settings`.
 
 - **Hosts**: every `Host` in `~/.ssh/config` (no wildcards) is a folder. Your keys, agent, ports, users and
   known_hosts work as they do for `ssh`; nothing to set up in the plugin.
@@ -22,6 +23,14 @@ Network Neighborhood (`\\\`). Read-only: it never changes anything on the server
 - **Connection log**: like Secure FTP, the FTP bar above the panels shows each command the plugin runs (`find`,
   `du`/`gdu`, `rsync`, `head`) the moment it starts, background size runs included, then its result and duration;
   Disconnect closes the host's ssh connection.
+- **Delete to a recycle bin (F8)**, when allowed: the file or folder moves to
+  `.recyclebin/<date-time> <name>/<name>`, next to a symlink `source` pointing to where it was (to put it back:
+  move it there). The bin is in the highest folder above it that you can write to on the same disk, so the move is
+  instant: a Synology shared folder (`/volume1/data/.recyclebin`), your home, `/` for root. A whole folder goes in
+  one `mv`, not file by file. **F8 inside a `.recyclebin` deletes for good** (`rm -rf`). Top-level folders (`/etc`)
+  are never deleted.
+- **Rename, move, copy, new folder (F2, F6, F5, F7)**, when allowed: inside one host, done on the server (`mv`,
+  `cp -a`, `mkdir`); nothing travels through the PC.
 - Errors show as an entry named `! <message>` in the folder.
 - Works with any server that has a POSIX shell: GNU find (Linux, Synology) or busybox/toybox (Android, routers).
 
@@ -35,10 +44,13 @@ click the column header and choose the plugin's view, or add the column `rsyncfs
 
 ## Settings
 
-In `fsplugin.ini` (next to `wincmd.ini`), section `[rsyncfs]`:
+`_Settings` in the plugin root: Enter on a setting toggles it, Alt+Enter on `_Settings` opens the settings dialog,
+F3 shows them. They are saved in `fsplugin.ini` (next to `wincmd.ini`), section `[rsyncfs]`, and apply at once:
 
 | Key | Default | Meaning |
 |---|---|---|
+| `AllowDelete` | 0 | F8: to the recycle bin; inside `.recyclebin`, for good |
+| `AllowRename` | 0 | F2 rename, F6 move, F5 copy between two panels on the same host, F7 new folder |
 | `SizeMaxAgeMinutes` | 15 | after this, a folder size is shown and measured again in the background |
 | `TimeoutSeconds` | 20 | a command that sends nothing for this long gives up the connection |
 

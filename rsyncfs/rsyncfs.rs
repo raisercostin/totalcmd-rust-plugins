@@ -26,7 +26,10 @@
 //!   Total Commander's folder-by-folder listings from memory: one round trip instead of one per folder.
 //!
 //! Copies to the PC: small new files stream over the open ssh connection; large files and files that already
-//! exist locally go through rsync (delta, resumable). Read-only: nothing on the server is changed.
+//! exist locally go through rsync (delta, resumable).
+//!
+//! Changes only when allowed in _Settings: F8 moves to a `.recyclebin` (with a `source` symlink to where it was;
+//! inside a bin it deletes for good), F2/F6/F5/F7 rename, move, copy and create folders on the server.
 //!
 //!   rbang build rsyncfs.rs                         # rsyncfs.wfx64 and the install package rsyncfs.zip
 //!   rbang test rsyncfs.rs                          # unit tests
@@ -1196,9 +1199,9 @@ mod prefetch {
     static OPS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
     static TREES: Mutex<Vec<(String, String, Tree)>> = Mutex::new(Vec::new());
 
-    // fsplugin.h FS_STATUS_OP_*: GET_MULTI 3, CALCSIZE 12, SEARCH 13, SEARCH_TEXT 14, SYNC_SEARCH 15, GET_MULTI_THREAD 19
+    // fsplugin.h FS_STATUS_OP_*: GET_MULTI 3, DELETE 7, CALCSIZE 12, SEARCH 13, SEARCH_TEXT 14, SYNC_SEARCH 15, GET_MULTI_THREAD 19
     pub fn walks_folders(op: i32) -> bool {
-        matches!(op, 3 | 12 | 13 | 14 | 15 | 19)
+        matches!(op, 3 | 7 | 12 | 13 | 14 | 15 | 19)
     }
 
     pub fn start(host: &str, dir: &str) {
@@ -1273,13 +1276,422 @@ mod config {
         get("TimeoutSeconds").and_then(|v| v.parse::<u64>().ok()).filter(|&v| v > 0).unwrap_or(20)
     }
 
+    pub const DELETE: &str = "AllowDelete";
+    pub const RENAME: &str = "AllowRename";
+
+    /// `key=1` (or true/yes); off when missing.
+    pub fn allowed(key: &str) -> bool {
+        get(key).is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    }
+
+    pub fn ini_path() -> String {
+        INI.lock().unwrap().as_ref().map_or("fsplugin.ini in the Total Commander folder".to_string(), |p| p.display().to_string())
+    }
+
+    /// What to tell the user when `key` is off.
+    pub fn how_to_allow(action: &str, key: &str) -> String {
+        format!(
+            "{action} is turned off: rsyncfs changes nothing on your servers unless you allow it.\n\n\
+             To allow it, open _Settings in the plugin root (\\\\\\{}\\_Settings): Enter on a setting toggles it, \
+             Alt+Enter on _Settings opens the settings dialog.\n\nOr add to {}:\n\n[{SECTION}]\n{key}=1\n\nThe change applies at once.",
+            crate::ROOT_NAME,
+            ini_path()
+        )
+    }
+
+    /// Ini text with `key=0|1` set in `[section]`, everything else unchanged (line endings included).
+    pub fn set_flag(text: &str, section: &str, key: &str, on: bool) -> String {
+        let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let value = format!("{key}={}", on as u8);
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let is_header = |l: &String| l.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')).is_some_and(|n| n.trim().eq_ignore_ascii_case(section));
+        match lines.iter().position(is_header) {
+            None => {
+                if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                    lines.push(String::new());
+                }
+                lines.push(format!("[{section}]"));
+                lines.push(value);
+            }
+            Some(h) => {
+                let end = lines[h + 1..].iter().position(|l| l.trim().starts_with('[')).map_or(lines.len(), |i| h + 1 + i);
+                let existing = (h + 1..end).find(|&i| lines[i].split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key)));
+                match existing {
+                    Some(i) => lines[i] = value,
+                    None => {
+                        // after the section's last non-empty line
+                        let at = (h + 1..end).rev().find(|&i| !lines[i].trim().is_empty()).map_or(h + 1, |i| i + 1);
+                        lines.insert(at, value);
+                    }
+                }
+            }
+        }
+        let mut out = lines.join(eol);
+        out.push_str(eol);
+        out
+    }
+
+    /// Saves a flag into Total Commander's plugin ini, read and written byte for byte (Latin-1), so other plugins'
+    /// settings in any ANSI code page stay as they are.
+    pub fn save(key: &str, on: bool) -> Result<(), String> {
+        let path = INI.lock().unwrap().clone().ok_or("Total Commander did not say where its plugin ini is")?;
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        let text: String = bytes.iter().map(|&b| b as char).collect();
+        let out: Vec<u8> = set_flag(&text, SECTION, key, on).chars().map(|c| c as u32 as u8).collect();
+        std::fs::write(&path, out).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
+
     #[cfg(test)]
     mod tests {
+        use super::*;
+
         #[test]
         fn values_come_from_their_section() {
             let ini = "[x]\nSizeMaxAgeMinutes=1\n[rsyncfs]\nSizeMaxAgeMinutes = 60 ; an hour\n";
             assert_eq!(super::value(ini, super::SECTION, "sizemaxageminutes").as_deref(), Some("60"));
             assert_eq!(super::value(ini, super::SECTION, "Other"), None);
+        }
+
+        #[test]
+        fn flags_are_set_in_place() {
+            let ini = "[sftp]\r\nx=1\r\n\r\n[rsyncfs]\r\nAllowDelete=0\r\n\r\n[other]\r\ny=2\r\n";
+            let out = set_flag(ini, SECTION, DELETE, true);
+            assert_eq!(out, "[sftp]\r\nx=1\r\n\r\n[rsyncfs]\r\nAllowDelete=1\r\n\r\n[other]\r\ny=2\r\n");
+            let out = set_flag(&out, SECTION, RENAME, true);
+            assert_eq!(out, "[sftp]\r\nx=1\r\n\r\n[rsyncfs]\r\nAllowDelete=1\r\nAllowRename=1\r\n\r\n[other]\r\ny=2\r\n");
+            assert_eq!(set_flag("", SECTION, RENAME, false), "[rsyncfs]\nAllowRename=0\n");
+            assert!(how_to_allow("Deleting", DELETE).contains("[rsyncfs]\nAllowDelete=1"));
+        }
+    }
+}
+
+/// Changes on the server, each one allowed in _Settings: delete (into a recycle bin), rename / move / copy inside a
+/// host, new folders.
+mod changes {
+    use crate::paths::q;
+    use crate::session;
+
+    pub const BIN: &str = ".recyclebin";
+
+    /// In a recycle bin, or the bin itself: deleting there removes for good.
+    pub fn in_bin(remote: &str) -> bool {
+        remote.split('/').any(|c| c == BIN)
+    }
+
+    /// `/a` is depth 1, `/a/b` depth 2.
+    pub fn depth(remote: &str) -> usize {
+        remote.split('/').filter(|c| !c.is_empty()).count()
+    }
+
+    /// Moves `path` to `.recyclebin/<time> <name>/<name>`, next to a symlink `source` to where it was; prints the
+    /// new folder. The bin is in the highest folder above `path` that is writable and on the same file system (so
+    /// the move is instant, nothing is copied): a Synology shared folder (/volume1/data), the home folder, / for root.
+    pub fn trash_script(path: &str) -> String {
+        format!(
+            r#"src={src}
+[ -e "$src" ] || [ -L "$src" ] || {{ echo "no such file or folder: $src" >&2; exit 2; }}
+d=$(cd "$(dirname "$src")" && pwd -P) || exit 3
+dev=$(stat -c %d "$d") || exit 3
+top=$d
+while [ "$top" != / ]; do up=$(dirname "$top"); [ -w "$up" ] && [ "$(stat -c %d "$up")" = "$dev" ] || break; top=$up; done
+bin="${{top%/}}/{BIN}"
+name=$(basename "$src")
+stamp=$(date +%Y%m%d-%H%M%S)
+entry="$bin/$stamp $name"; n=1
+while [ -e "$entry" ] || [ -L "$entry" ]; do entry="$bin/$stamp-$n $name"; n=$((n+1)); done
+mkdir -p "$entry" && mv -- "$src" "$entry/$name" && ln -s "$src" "$entry/source" && echo "$entry""#,
+            src = q(path)
+        )
+    }
+
+    pub fn remove_script(path: &str) -> String {
+        format!("rm -rf -- {}", q(path))
+    }
+
+    /// Exit 17: the target exists (and `overwrite` is off); 2: the source is gone.
+    pub fn rename_script(from: &str, to: &str, overwrite: bool, copy: bool) -> String {
+        let (f, t) = (q(from), q(to));
+        let guard = if overwrite {
+            format!("if [ -d {t} ] && [ ! -L {t} ]; then echo 'a folder with that name is in the way' >&2; exit 4; fi; ")
+        } else {
+            format!("if [ -e {t} ] || [ -L {t} ]; then exit 17; fi; ")
+        };
+        let op = if copy { "cp -a" } else { "mv -f" };
+        format!("if [ ! -e {f} ] && [ ! -L {f} ]; then exit 2; fi; {guard}{op} -- {f} {t}")
+    }
+
+    pub fn mkdir_script(path: &str) -> String {
+        format!("mkdir -- {}", q(path))
+    }
+
+    pub struct Done {
+        pub code: i32,
+        pub out: String,
+        pub err: String,
+    }
+
+    /// Runs a change on the host's connection, logged as `call> <shown>` and its result.
+    pub fn run(host: &str, shown: &str, script: &str) -> Result<Done, String> {
+        let started = std::time::Instant::now();
+        crate::log::host(host, "call>", shown);
+        let r = session::with(host, |s| {
+            let (out, code) = s.run(script)?;
+            let mut err = String::new();
+            if code != 0 {
+                err = s.last_error();
+                if err.is_empty() {
+                    // stderr comes through its own pipe: give it a moment to arrive
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    err = s.last_error();
+                }
+            }
+            Ok(Done { code, out: String::from_utf8_lossy(&out).trim().to_string(), err })
+        });
+        let secs = started.elapsed().as_secs_f64();
+        match &r {
+            Ok(d) if d.code == 0 => crate::log::host(host, "info>", &format!("done in {secs:.2}s{}", if d.out.is_empty() { String::new() } else { format!(": {}", d.out) })),
+            Ok(d) => crate::log::host(host, "fail>", &format!("exit {} in {secs:.2}s: {}", d.code, d.err)),
+            Err(e) => crate::log::host(host, "fail>", e),
+        }
+        r
+    }
+
+    /// Into the recycle bin (Ok with its folder there), or (inside a bin) removed for good (Ok with "").
+    pub fn delete(host: &str, path: &str) -> Result<String, String> {
+        let d = if in_bin(path) {
+            run(host, &remove_script(path), &remove_script(path))?
+        } else {
+            run(host, &format!("recycle {} (mv into the .recyclebin above it, with a symlink to where it was)", q(path)), &trash_script(path))?
+        };
+        if d.code == 0 { Ok(d.out) } else { Err(if d.err.is_empty() { format!("exit {}", d.code) } else { d.err }) }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn what_is_in_a_recycle_bin() {
+            assert!(in_bin("/volume1/data/.recyclebin") && in_bin("/home/u/.recyclebin/20261226-101010 x/x/y"));
+            assert!(!in_bin("/home/u/.recyclebin2/x") && !in_bin("/home/u/x"));
+            assert_eq!((depth("/"), depth("/etc"), depth("/volume1/data")), (0, 1, 2));
+        }
+
+        #[test]
+        fn rename_refuses_to_overwrite_unless_asked() {
+            let s = rename_script("/a/x", "/a/it's", false, false);
+            assert!(s.contains("exit 17") && s.ends_with("mv -f -- '/a/x' '/a/it'\\''s'"));
+            assert!(rename_script("/a/x", "/a/y", true, true).contains("cp -a -- '/a/x' '/a/y'"));
+        }
+    }
+}
+
+/// The settings, reachable like Secure FTP's: `_Settings` in the plugin root. Inside it each setting is an entry
+/// (Enter toggles it), plus "Settings dialog..."; Alt+Enter on `_Settings` opens the dialog too.
+mod settings {
+    use crate::Entry;
+    use crate::config::{self, DELETE, RENAME};
+    use std::sync::Mutex;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DialogBoxIndirectParamW, EndDialog, SendDlgItemMessageW};
+
+    pub const FOLDER: &str = "_Settings";
+    pub const DIALOG: &str = "Settings dialog...";
+    const LABELS: [(&str, &str); 2] = [
+        (DELETE, "Allow deleting (F8 moves to .recyclebin; F8 inside .recyclebin deletes for good)"),
+        (RENAME, "Allow rename, move, copy inside a host, new folders (F2 F6 F5 F7)"),
+    ];
+
+    pub fn entry_name(label: &str, on: bool) -> String {
+        format!("[{}] {label}", if on { "x" } else { " " })
+    }
+
+    pub fn entries() -> Vec<Entry> {
+        let file = |name: String| Entry { name: crate::paths::to_win_name(&name), dir: false, size: 0, mtime_ns: 0 };
+        let mut out: Vec<Entry> = LABELS.iter().map(|(key, label)| file(entry_name(label, config::allowed(key)))).collect();
+        out.push(file(DIALOG.to_string()));
+        out
+    }
+
+    /// `\_Settings` itself, or something inside it.
+    pub fn is_settings(path: &str) -> bool {
+        path.trim_matches(['\\', '/']).split(['\\', '/']).next() == Some(FOLDER)
+    }
+
+    pub fn is_folder(path: &str) -> bool {
+        path.trim_matches(['\\', '/']) == FOLDER
+    }
+
+    /// Enter on an entry inside `_Settings`: toggles a setting, or opens the dialog. True when the list changed.
+    pub fn activate(path: &str, parent: isize) -> Result<bool, String> {
+        let name = path.rsplit(['\\', '/']).next().unwrap_or("");
+        if name == DIALOG {
+            return dialog(parent);
+        }
+        let Some((key, _)) = LABELS.iter().find(|(_, label)| name.ends_with(&crate::paths::to_win_name(label))) else { return Ok(false) };
+        config::save(key, !config::allowed(key))?;
+        Ok(true)
+    }
+
+    /// The text F3 shows for an entry in `_Settings`.
+    pub fn describe() -> String {
+        let mut t = String::from("rsyncfs settings\r\n\r\n");
+        for (key, label) in LABELS {
+            t.push_str(&format!("{}  ({key}={})\r\n", entry_name(label, config::allowed(key)), config::allowed(key) as u8));
+        }
+        t.push_str(&format!("\r\nSaved in [{}] of {}\r\n", config::SECTION, config::ini_path()));
+        t.push_str("Enter on a setting toggles it; Alt+Enter on _Settings opens the settings dialog.\r\n");
+        t
+    }
+
+    // ---- the dialog: an in-memory template (DLGTEMPLATE), no resource file ----
+
+    const IDOK: u16 = 1;
+    const IDCANCEL: u16 = 2;
+    const ID_DELETE: u16 = 101;
+    const ID_RENAME: u16 = 102;
+    const BUTTON: u16 = 0x0080;
+    const STATIC: u16 = 0x0082;
+    const WS_CHILD: u32 = 0x4000_0000;
+    const WS_VISIBLE: u32 = 0x1000_0000;
+    const WS_TABSTOP: u32 = 0x0001_0000;
+    const WS_POPUP: u32 = 0x8000_0000;
+    const WS_CAPTION: u32 = 0x00C0_0000;
+    const WS_SYSMENU: u32 = 0x0008_0000;
+    const DS_SETFONT: u32 = 0x40;
+    const DS_MODALFRAME: u32 = 0x80;
+    const DS_CENTER: u32 = 0x0800;
+    const BS_DEFPUSHBUTTON: u32 = 0x1;
+    const BS_AUTOCHECKBOX: u32 = 0x3;
+    const WM_INITDIALOG: u32 = 0x0110;
+    const WM_COMMAND: u32 = 0x0111;
+    const WM_CLOSE: u32 = 0x0010;
+    const BM_GETCHECK: u32 = 0x00F0;
+    const BM_SETCHECK: u32 = 0x00F1;
+
+    /// The checkbox states while the dialog is open (one modal dialog at a time).
+    static STATE: Mutex<[bool; 2]> = Mutex::new([false, false]);
+
+    struct Item<'a> {
+        style: u32,
+        rect: (i16, i16, i16, i16),
+        id: u16,
+        class: u16,
+        text: &'a str,
+    }
+
+    fn push_text(t: &mut Vec<u16>, s: &str) {
+        t.extend(s.encode_utf16());
+        t.push(0);
+    }
+
+    fn align4(t: &mut Vec<u16>) {
+        if t.len() % 2 == 1 {
+            t.push(0);
+        }
+    }
+
+    /// DLGTEMPLATE + DLGITEMTEMPLATEs as u32 words (the template must start DWORD-aligned).
+    fn template(title: &str, size: (i16, i16), items: &[Item]) -> Vec<u32> {
+        let mut t: Vec<u16> = Vec::new();
+        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_SETFONT | DS_MODALFRAME | DS_CENTER;
+        t.extend([style as u16, (style >> 16) as u16, 0, 0]);
+        t.push(items.len() as u16);
+        t.extend([0, 0, size.0 as u16, size.1 as u16]);
+        t.push(0); // no menu
+        t.push(0); // default class
+        push_text(&mut t, title);
+        t.push(9); // font size
+        push_text(&mut t, "Segoe UI");
+        for it in items {
+            align4(&mut t);
+            let style = it.style | WS_CHILD | WS_VISIBLE;
+            t.extend([style as u16, (style >> 16) as u16, 0, 0]);
+            t.extend([it.rect.0 as u16, it.rect.1 as u16, it.rect.2 as u16, it.rect.3 as u16]);
+            t.push(it.id);
+            t.extend([0xFFFF, it.class]);
+            push_text(&mut t, it.text);
+            t.push(0); // no creation data
+        }
+        align4(&mut t);
+        t.chunks(2).map(|w| w[0] as u32 | (w[1] as u32) << 16).collect()
+    }
+
+    unsafe extern "system" fn proc_(dlg: *mut core::ffi::c_void, msg: u32, wparam: usize, _lparam: isize) -> isize {
+        match msg {
+            WM_INITDIALOG => {
+                let state = *STATE.lock().unwrap();
+                for (id, on) in [(ID_DELETE, state[0]), (ID_RENAME, state[1])] {
+                    unsafe { SendDlgItemMessageW(dlg, id as i32, BM_SETCHECK, on as usize, 0) };
+                }
+                1
+            }
+            WM_COMMAND => {
+                let id = (wparam & 0xFFFF) as u16;
+                if id == IDOK {
+                    let checked = |id: u16| unsafe { SendDlgItemMessageW(dlg, id as i32, BM_GETCHECK, 0, 0) } == 1;
+                    *STATE.lock().unwrap() = [checked(ID_DELETE), checked(ID_RENAME)];
+                    unsafe { EndDialog(dlg, 1) };
+                    1
+                } else if id == IDCANCEL {
+                    unsafe { EndDialog(dlg, 0) };
+                    1
+                } else {
+                    0
+                }
+            }
+            WM_CLOSE => {
+                unsafe { EndDialog(dlg, 0) };
+                1
+            }
+            _ => 0,
+        }
+    }
+
+    /// The settings dialog; saves on OK. True when something changed.
+    pub fn dialog(parent: isize) -> Result<bool, String> {
+        let before = [config::allowed(DELETE), config::allowed(RENAME)];
+        *STATE.lock().unwrap() = before;
+        let saved_in = format!("Saved in [{}] of {}", config::SECTION, config::ini_path());
+        let items = [
+            Item { style: BS_AUTOCHECKBOX | WS_TABSTOP, rect: (10, 10, 270, 12), id: ID_DELETE, class: BUTTON, text: "Allow deleting (F8)" },
+            Item { style: 0, rect: (22, 24, 258, 18), id: 0xFFFF, class: STATIC, text: "F8 moves to .recyclebin (with a symlink to where it was); F8 inside .recyclebin deletes for good." },
+            Item { style: BS_AUTOCHECKBOX | WS_TABSTOP, rect: (10, 46, 270, 12), id: ID_RENAME, class: BUTTON, text: "Allow rename, move, copy inside a host, new folders (F2 F6 F5 F7)" },
+            Item { style: 0, rect: (10, 66, 270, 26), id: 0xFFFF, class: STATIC, text: &saved_in },
+            Item { style: BS_DEFPUSHBUTTON | WS_TABSTOP, rect: (174, 98, 50, 14), id: IDOK, class: BUTTON, text: "OK" },
+            Item { style: WS_TABSTOP, rect: (230, 98, 50, 14), id: IDCANCEL, class: BUTTON, text: "Cancel" },
+        ];
+        let words = template("rsyncfs settings", (290, 120), &items);
+        let module = crate::wfx::plugin_module().unwrap_or(std::ptr::null_mut());
+        // SAFETY: `words` is a complete, DWORD-aligned dialog template that lives until the modal dialog returns.
+        let result = unsafe { DialogBoxIndirectParamW(module, words.as_ptr().cast(), parent as _, Some(proc_), 0) };
+        if result != 1 {
+            return Ok(false);
+        }
+        let after = *STATE.lock().unwrap();
+        for (i, key) in [DELETE, RENAME].iter().enumerate() {
+            if after[i] != before[i] {
+                config::save(key, after[i])?;
+            }
+        }
+        Ok(after != before)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn settings_paths_and_names() {
+            assert!(is_settings("\\_Settings") && is_folder("\\_Settings\\"));
+            assert!(is_settings("\\_Settings\\[x] Allow deleting") && !is_settings("\\host\\_Settings"));
+            assert_eq!(entry_name("Allow x", true), "[x] Allow x");
+        }
+
+        #[test]
+        fn the_dialog_template_is_dword_aligned_words() {
+            let items = [Item { style: 0, rect: (0, 0, 1, 1), id: 1, class: BUTTON, text: "ab" }];
+            let w = template("t", (10, 10), &items);
+            assert!(!w.is_empty());
         }
     }
 }
@@ -1471,6 +1883,11 @@ mod wfx {
     const FS_EXEC_OK: c_int = 0;
     const FS_EXEC_ERROR: c_int = 1;
     const FS_EXEC_YOURSELF: c_int = -1;
+    const FS_EXEC_SYMLINK: c_int = -2;
+    const FS_FILE_WRITEERROR: c_int = 4;
+    const FS_STATUS_OP_DELETE: c_int = 7;
+    /// Files show as read-only while nothing may change (set per listing from the settings).
+    static READ_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
     const FS_STATUS_START: c_int = 0;
 
     type FindDataW = WIN32_FIND_DATAW;
@@ -1503,8 +1920,9 @@ mod wfx {
     }
 
     pub fn fill(data: &mut FindDataW, e: &Entry) {
-        // read-only plugin: files show as read-only
-        data.dwFileAttributes = if e.dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_READONLY };
+        // nothing allowed to change: files show as read-only (and Total Commander warns before trying)
+        let read_only = READ_ONLY.load(std::sync::atomic::Ordering::Relaxed);
+        data.dwFileAttributes = if e.dir { FILE_ATTRIBUTE_DIRECTORY } else if read_only { FILE_ATTRIBUTE_READONLY } else { 0x80 };
         data.ftLastWriteTime = filetime(e.mtime_ns);
         data.ftCreationTime = data.ftLastWriteTime;
         data.ftLastAccessTime = data.ftLastWriteTime;
@@ -1537,14 +1955,20 @@ mod wfx {
     }
 
     pub fn entries(path: &str) -> Vec<Entry> {
+        if crate::settings::is_settings(path) {
+            return crate::settings::entries();
+        }
         let Some((host, dir)) = paths::split(path) else {
-            return match sshconfig::read_hosts() {
-                Ok(h) if h.is_empty() => vec![Entry::message(&format!("no Host entries in {}", sshconfig::path().display()))],
-                Ok(h) => h.into_iter().map(Entry::folder).collect(),
-                Err(e) => vec![Entry::message(&e)],
-            };
+            let mut list = vec![Entry::folder(crate::settings::FOLDER)];
+            match sshconfig::read_hosts() {
+                Ok(h) if h.is_empty() => list.push(Entry::message(&format!("no Host entries in {}", sshconfig::path().display()))),
+                Ok(h) => list.extend(h.into_iter().map(Entry::folder)),
+                Err(e) => list.push(Entry::message(&e)),
+            }
+            return list;
         };
         crate::tclog::flush();
+        deleting::listed(&host, &dir);
         let (nr, progress) = *PLUGIN.lock().unwrap();
         let result = crate::waiting::with(nr, progress, format!("Listing {dir}"), || {
             prefetch::list(&host, &dir).unwrap_or_else(|| remote::list(&host, &dir))
@@ -1564,6 +1988,8 @@ mod wfx {
     }
 
     fn find_first(path: &str, data: &mut FindDataW) -> isize {
+        let read_only = !crate::config::allowed(crate::config::DELETE) && !crate::config::allowed(crate::config::RENAME);
+        READ_ONLY.store(read_only, std::sync::atomic::Ordering::Relaxed);
         let entries = entries(path);
         let Some(first) = entries.first() else {
             unsafe { SetLastError(ERROR_NO_MORE_FILES) };
@@ -1586,8 +2012,9 @@ mod wfx {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "system" fn FsInitW(plugin_nr: c_int, progress: Option<ProgressProcW>, log: Option<crate::tclog::LogProcW>, _request: *const c_void) -> c_int {
+    pub extern "system" fn FsInitW(plugin_nr: c_int, progress: Option<ProgressProcW>, log: Option<crate::tclog::LogProcW>, request: Option<RequestProcW>) -> c_int {
         *PLUGIN.lock().unwrap() = (plugin_nr, progress);
+        *REQUEST.lock().unwrap() = request;
         *crate::tclog::PROC.lock().unwrap() = log.map(|l| (plugin_nr, l));
         *crate::tclog::MAIN.lock().unwrap() = Some(std::thread::current().id());
         crate::tclog::init_window();
@@ -1736,10 +2163,13 @@ mod wfx {
             // every operation but plain listing: shows what Total Commander does on Space, F5, search
             crate::log::line("dbug>", &format!("FsStatusInfo op {op} {} in {remote_dir}", if start_end == FS_STATUS_START { "start" } else { "end" }));
         }
+        let Some((host, dir)) = paths::split(remote_dir) else { return };
+        if op == FS_STATUS_OP_DELETE {
+            if start_end == FS_STATUS_START { deleting::start(&host, &dir) } else { deleting::end() }
+        }
         if !prefetch::walks_folders(op) {
             return;
         }
-        let Some((host, dir)) = paths::split(remote_dir) else { return };
         if start_end == FS_STATUS_START { prefetch::start(&host, &dir) } else { prefetch::end(&host, &dir) }
     }
 
@@ -1759,11 +2189,38 @@ mod wfx {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "system" fn FsExecuteFileW(_main_win: isize, remote: *mut u16, verb: *const u16) -> c_int {
+    pub extern "system" fn FsExecuteFileW(main_win: isize, remote: *mut u16, verb: *const u16) -> c_int {
         catch_unwind(|| {
             let path = wide_str(remote);
             if is_message(&path) {
                 return FS_EXEC_OK; // an error shown as an entry: nothing to open
+            }
+            if crate::settings::is_settings(&path) {
+                let verb = wide_str(verb);
+                let result = if crate::settings::is_folder(&path) {
+                    if !verb.eq_ignore_ascii_case("properties") {
+                        return FS_EXEC_ERROR;
+                    }
+                    crate::settings::dialog(main_win)
+                } else if verb.eq_ignore_ascii_case("open") || verb.eq_ignore_ascii_case("properties") {
+                    crate::settings::activate(&path, main_win)
+                } else {
+                    return FS_EXEC_ERROR;
+                };
+                return match result {
+                    // re-enter the folder so Total Commander shows the new state
+                    Ok(true) => {
+                        let target = wide_z(&format!("\\{}", crate::settings::FOLDER));
+                        // SAFETY: TC's RemoteName buffer holds MAX_PATH characters.
+                        unsafe { std::ptr::copy_nonoverlapping(target.as_ptr(), remote, target.len().min(260)) };
+                        FS_EXEC_SYMLINK
+                    }
+                    Ok(false) => FS_EXEC_OK,
+                    Err(e) => {
+                        show_message(&format!("Could not save the setting:\n\n{e}"));
+                        FS_EXEC_ERROR
+                    }
+                };
             }
             if wide_str(verb).eq_ignore_ascii_case("open") { FS_EXEC_YOURSELF } else { FS_EXEC_ERROR }
         })
@@ -1772,6 +2229,13 @@ mod wfx {
 
     /// Copy to the PC. Read-only plugin: move is refused.
     pub fn get_file(remote: &str, local: &str, flags: c_int, progress: &mut dyn FnMut(u64) -> bool) -> c_int {
+        if crate::settings::is_settings(remote) {
+            // F3 on a setting: what it does and where it is saved
+            return match std::fs::write(local, crate::settings::describe()) {
+                Ok(()) => FS_FILE_OK,
+                Err(_) => FS_FILE_WRITEERROR,
+            };
+        }
         if flags & FS_COPYFLAGS_MOVE != 0 || is_message(remote) {
             return FS_FILE_NOTSUPPORTED;
         }
@@ -1803,11 +2267,243 @@ mod wfx {
         .unwrap_or(FS_FILE_READERROR)
     }
 
+    // ---- changes: delete (to the recycle bin), rename / move / copy inside a host, new folders ----
+
+    type RequestProcW = extern "system" fn(c_int, c_int, *const u16, *const u16, *mut u16, c_int) -> c_int;
+    static REQUEST: Mutex<Option<RequestProcW>> = Mutex::new(None);
+    /// When the last "not allowed" message was shown: one per operation, not one per file.
+    static LAST_REFUSAL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    const RT_MSGOK: c_int = 8;
+
+    /// A message in Total Commander's own message box.
+    fn show_message(text: &str) {
+        let (nr, _) = *PLUGIN.lock().unwrap();
+        // the callback is copied out: no lock is held while the dialog is open (TC may call the plugin meanwhile)
+        let request = *REQUEST.lock().unwrap();
+        if let Some(request) = request {
+            let title = wide_z("rsyncfs");
+            let text = wide_z(text);
+            // Total Commander reads (and may write) ReturnedText: a null pointer crashes it
+            let mut returned = [0u16; 1024];
+            request(nr, RT_MSGOK, title.as_ptr(), text.as_ptr(), returned.as_mut_ptr(), returned.len() as c_int);
+        }
+    }
+
+    /// Shows how to allow a refused action (at most every 5 seconds).
+    fn refuse(action: &str, key: &str) {
+        let mut last = LAST_REFUSAL.lock().unwrap();
+        if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+        drop(last);
+        show_message(&crate::config::how_to_allow(action, key));
+    }
+
+    /// Total Commander deletes a folder file by file, then the folders, after listing it. The first call under a
+    /// selected item handles the whole item at once (one `mv` into the recycle bin, or one `rm -rf` inside a bin);
+    /// the calls after it find the item done. An item counts as selected only when Total Commander listed it during
+    /// this delete (a search result list deletes single files, never their top folder).
+    pub mod deleting {
+        use crate::paths;
+        use std::sync::Mutex;
+
+        struct Op {
+            host: String,
+            dir: String,
+            listed: Vec<String>,
+            done: Vec<String>,
+        }
+        static OP: Mutex<Option<Op>> = Mutex::new(None);
+
+        pub fn start(host: &str, dir: &str) {
+            *OP.lock().unwrap() = Some(Op { host: host.into(), dir: dir.into(), listed: Vec::new(), done: Vec::new() });
+        }
+
+        pub fn end() {
+            *OP.lock().unwrap() = None;
+        }
+
+        pub fn listed(host: &str, dir: &str) {
+            if let Some(op) = OP.lock().unwrap().as_mut().filter(|op| op.host == host) {
+                op.listed.push(dir.to_string());
+            }
+        }
+
+        /// What deleting `remote` acts on: None when an item handled before already covers it.
+        pub fn item(host: &str, remote: &str) -> Option<String> {
+            let g = OP.lock().unwrap();
+            let Some(op) = g.as_ref().filter(|op| op.host == host) else { return Some(remote.to_string()) };
+            if op.done.iter().any(|d| paths::under(remote, d)) {
+                return None;
+            }
+            if remote == op.dir || !paths::under(remote, &op.dir) {
+                return Some(remote.to_string());
+            }
+            let rel = remote[op.dir.len()..].trim_start_matches('/');
+            let top = paths::join(&op.dir, rel.split('/').next().unwrap_or(rel));
+            let was_listed = op.listed.iter().any(|l| paths::under(l, &top));
+            Some(if was_listed { top } else { remote.to_string() })
+        }
+
+        pub fn done(host: &str, item: &str) {
+            if let Some(op) = OP.lock().unwrap().as_mut().filter(|op| op.host == host) {
+                op.done.push(item.to_string());
+            }
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            #[test]
+            fn a_selected_folder_goes_in_one_move() {
+                start("h", "/a");
+                assert_eq!(item("h", "/a/f").as_deref(), Some("/a/f"), "a file selected in /a");
+                // a folder search result: not listed, so only the file itself
+                assert_eq!(item("h", "/a/sel/deep/f").as_deref(), Some("/a/sel/deep/f"));
+                listed("h", "/a/sel");
+                listed("h", "/a/sel/deep");
+                assert_eq!(item("h", "/a/sel/deep/f").as_deref(), Some("/a/sel"));
+                done("h", "/a/sel");
+                assert_eq!(item("h", "/a/sel/deep/g"), None);
+                assert_eq!(item("h", "/a/sel"), None, "the folder itself, removed last");
+                assert_eq!(item("h", "/a/self").as_deref(), Some("/a/self"));
+                assert_eq!(item("other", "/a/sel/x").as_deref(), Some("/a/sel/x"));
+                end();
+                assert_eq!(item("h", "/a/sel/deep/g").as_deref(), Some("/a/sel/deep/g"));
+            }
+        }
+    }
+
+    pub fn delete(path: &str) -> bool {
+        if is_message(path) || crate::settings::is_settings(path) {
+            return false;
+        }
+        if !crate::config::allowed(crate::config::DELETE) {
+            refuse("Deleting", crate::config::DELETE);
+            return false;
+        }
+        let Some((host, remote)) = paths::split(path) else { return false };
+        let Some(item) = deleting::item(&host, &remote) else { return true };
+        if crate::changes::depth(&item) < 2 {
+            show_message(&format!("rsyncfs does not delete top-level folders such as {item}."));
+            return false;
+        }
+        match crate::changes::delete(&host, &item) {
+            Ok(_) => {
+                deleting::done(&host, &item);
+                true
+            }
+            Err(e) => {
+                show_message(&format!("Could not delete {item} on {host}:\n\n{e}"));
+                false
+            }
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsDeleteFileW(path: *const u16) -> c_int {
+        catch_unwind(|| delete(&wide_str(path))).unwrap_or(false) as c_int
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsDeleteFile(path: *const c_char) -> c_int {
+        catch_unwind(|| delete(&ansi_str(path))).unwrap_or(false) as c_int
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsRemoveDirW(path: *const u16) -> c_int {
+        catch_unwind(|| delete(&wide_str(path))).unwrap_or(false) as c_int
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsRemoveDir(path: *const c_char) -> c_int {
+        catch_unwind(|| delete(&ansi_str(path))).unwrap_or(false) as c_int
+    }
+
+    /// F2 rename, F6 move and F5 copy between two panels on the same host: done on the server.
+    pub fn ren_mov(old: &str, new: &str, move_: bool, overwrite: bool) -> c_int {
+        if is_message(old) || crate::settings::is_settings(old) || crate::settings::is_settings(new) {
+            return FS_FILE_NOTSUPPORTED;
+        }
+        if !crate::config::allowed(crate::config::RENAME) {
+            refuse(if move_ { "Renaming and moving" } else { "Copying on the server" }, crate::config::RENAME);
+            return FS_FILE_NOTSUPPORTED;
+        }
+        let (Some((host, from)), Some((to_host, to))) = (paths::split(old), paths::split(new)) else { return FS_FILE_NOTSUPPORTED };
+        if host != to_host {
+            return FS_FILE_NOTSUPPORTED; // between two hosts: not (yet)
+        }
+        if crate::changes::depth(&from) < 2 {
+            show_message(&format!("rsyncfs does not move top-level folders such as {from}."));
+            return FS_FILE_NOTSUPPORTED;
+        }
+        let script = crate::changes::rename_script(&from, &to, overwrite, !move_);
+        match crate::changes::run(&host, &script, &script) {
+            Ok(d) if d.code == 0 => FS_FILE_OK,
+            Ok(d) if d.code == 17 => FS_FILE_EXISTS,
+            Ok(d) if d.code == 2 => FS_FILE_NOTFOUND,
+            Ok(d) => {
+                show_message(&format!("Could not {} {from} on {host}:\n\n{}", if move_ { "move" } else { "copy" }, d.err));
+                FS_FILE_WRITEERROR
+            }
+            Err(e) => {
+                show_message(&format!("Could not {} {from} on {host}:\n\n{e}", if move_ { "move" } else { "copy" }));
+                FS_FILE_WRITEERROR
+            }
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsRenMovFileW(old: *const u16, new: *const u16, move_: c_int, overwrite: c_int, _info: *const c_void) -> c_int {
+        catch_unwind(|| ren_mov(&wide_str(old), &wide_str(new), move_ != 0, overwrite != 0)).unwrap_or(FS_FILE_WRITEERROR)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsRenMovFile(old: *const c_char, new: *const c_char, move_: c_int, overwrite: c_int, _info: *const c_void) -> c_int {
+        catch_unwind(|| ren_mov(&ansi_str(old), &ansi_str(new), move_ != 0, overwrite != 0)).unwrap_or(FS_FILE_WRITEERROR)
+    }
+
+    /// F7 new folder.
+    pub fn mkdir(path: &str) -> bool {
+        if crate::settings::is_settings(path) {
+            return false;
+        }
+        if !crate::config::allowed(crate::config::RENAME) {
+            refuse("Creating folders", crate::config::RENAME);
+            return false;
+        }
+        let Some((host, remote)) = paths::split(path) else { return false };
+        let script = crate::changes::mkdir_script(&remote);
+        match crate::changes::run(&host, &script, &script) {
+            Ok(d) if d.code == 0 => true,
+            Ok(d) => {
+                show_message(&format!("Could not create {remote} on {host}:\n\n{}", d.err));
+                false
+            }
+            Err(e) => {
+                show_message(&format!("Could not create {remote} on {host}:\n\n{e}"));
+                false
+            }
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsMkDirW(path: *const u16) -> c_int {
+        catch_unwind(|| mkdir(&wide_str(path))).unwrap_or(false) as c_int
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn FsMkDir(path: *const c_char) -> c_int {
+        catch_unwind(|| mkdir(&ansi_str(path))).unwrap_or(false) as c_int
+    }
+
     const FS_ICON_USEDEFAULT: c_int = 0;
     const FS_ICON_EXTRACTED_DESTROY: c_int = 2;
     const FS_ICONFLAG_SMALL: c_int = 1;
 
-    fn plugin_module() -> Option<*mut c_void> {
+    pub fn plugin_module() -> Option<*mut c_void> {
         use windows_sys::Win32::System::LibraryLoader::{
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW,
         };
@@ -1866,7 +2562,7 @@ mod wfx {
     /// The size of a file (from its listing) or a folder (measured on the server, refreshed in the background).
     pub fn size_value(path: &str, field: usize, may_delay: bool) -> Value {
         let Some((host, remote)) = paths::split(path) else { return Value::Empty };
-        if remote == "/" || is_message(path) || sizes::virtual_fs(&remote) {
+        if remote == "/" || is_message(path) || sizes::virtual_fs(&remote) || crate::settings::is_settings(path) {
             return Value::Empty;
         }
         let entry = known(&host, &remote);
@@ -2156,5 +2852,50 @@ mod live {
         // the file exists now: overwrite goes through rsync (delta)
         assert_eq!(wfx::get_file(&remote, &local.display().to_string(), 1, &mut |_| true), 0, "rsync copy");
         assert_eq!(std::fs::metadata(&local).unwrap().len(), f.size);
+    }
+
+    /// Changes in a scratch folder of the test folder; everything it makes is removed at the end.
+    #[test]
+    #[ignore]
+    fn delete_to_the_recycle_bin_rename_and_new_folder() {
+        use crate::{changes, session};
+        let h = host();
+        let ini = std::env::temp_dir().join(format!("rsyncfs-test-{}.ini", std::process::id()));
+        std::fs::write(&ini, "[rsyncfs]\nAllowDelete=1\nAllowRename=1\n").unwrap();
+        *crate::config::INI.lock().unwrap() = Some(ini.clone());
+        let base = format!("{}/rsyncfs-test-{}", data_dir(), crate::now_unix());
+        let tc = |p: &str| format!("\\{h}{}", p.replace('/', "\\"));
+        let sh = |script: &str| session::with(&h, |s| s.run(script)).map(|(o, c)| (String::from_utf8_lossy(&o).trim().to_string(), c)).unwrap();
+
+        assert!(wfx::mkdir(&tc(&base)), "F7");
+        sh(&format!("cd '{base}' && echo hi > a.txt && echo c > c.txt && mkdir -p sub/deep && echo b > sub/deep/b"));
+        assert_eq!(wfx::ren_mov(&tc(&format!("{base}/a.txt")), &tc(&format!("{base}/b.txt")), true, false), 0, "F2");
+        assert_eq!(wfx::ren_mov(&tc(&format!("{base}/b.txt")), &tc(&format!("{base}/c.txt")), true, false), 1, "exists: Total Commander asks");
+        assert_eq!(wfx::ren_mov(&tc(&format!("{base}/b.txt")), &tc(&format!("{base}/b2.txt")), false, false), 0, "copy on the server");
+
+        // F8 on a file: into the bin, with a symlink to where it was
+        let t = std::time::Instant::now();
+        let entry = changes::delete(&h, &format!("{base}/c.txt")).expect("recycle");
+        println!("c.txt -> {entry} in {:.2}s", t.elapsed().as_secs_f64());
+        assert!(entry.contains("/.recyclebin/") && entry.ends_with(" c.txt"), "{entry}");
+        assert_eq!(sh(&format!("cat '{entry}/c.txt'; readlink '{entry}/source'")).0, format!("c\n{base}/c.txt"));
+
+        // F8 on a folder, as Total Commander does it: list, delete the files, then the folders
+        wfx::deleting::start(&h, &base);
+        wfx::entries(&tc(&format!("{base}/sub")));
+        wfx::entries(&tc(&format!("{base}/sub/deep")));
+        assert!(wfx::delete(&tc(&format!("{base}/sub/deep/b"))));
+        assert_eq!(sh(&format!("[ -e '{base}/sub' ]")).1, 1, "the whole folder went in one move");
+        assert!(wfx::delete(&tc(&format!("{base}/sub/deep"))) && wfx::delete(&tc(&format!("{base}/sub"))));
+        wfx::deleting::end();
+        let bin = crate::paths::parent(&entry);
+        let sub_entry = sh(&format!("ls -d '{bin}'/*' sub' | tail -n 1")).0;
+        assert_eq!(sh(&format!("cat '{sub_entry}/sub/deep/b'")).0, "b");
+
+        // F8 inside the bin: gone for good
+        assert!(wfx::delete(&tc(&entry)) && wfx::delete(&tc(&sub_entry)));
+        assert_eq!(sh(&format!("[ -e '{entry}' ] || [ -e '{sub_entry}' ]")).1, 1);
+        sh(&format!("rm -rf -- '{base}'; rmdir '{bin}' 2>/dev/null; true"));
+        let _ = std::fs::remove_file(ini);
     }
 }
